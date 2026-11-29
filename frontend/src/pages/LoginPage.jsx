@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { Alert, ErrorAlert } from '../components/ui.jsx';
+import { ShieldArt } from '../components/illustrations.jsx';
+import ThemeToggle from '../components/ThemeToggle.jsx';
 
 export default function LoginPage() {
   const { isAuthenticated, login, expiredNotice } = useAuth();
@@ -40,10 +42,14 @@ export default function LoginPage() {
 
   return (
     <div className="login">
+      <ThemeToggle className="theme-toggle--floating" />
       <div className="login__panel">
         <div className="login__brand">
-          <span className="brand__mark brand__mark--large" aria-hidden="true">+</span>
-          <h1>HealthDekho</h1>
+          <ShieldArt className="login__art" />
+          <h1>
+            <span className="brand__mark" aria-hidden="true">+</span>
+            HealthDekho
+          </h1>
           <p>Manage your insurance policies, premiums and recommendations in one place.</p>
         </div>
 

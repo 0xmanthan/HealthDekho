@@ -6,6 +6,15 @@
     <meta name="description" content="HealthDekho insurance management" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>HealthDekho</title>
+    <script>
+      // Apply the saved (or system) theme before the page paints. Logic matches src/theme/theme.js.
+      (function () {
+        var saved = null;
+        try { saved = localStorage.getItem('healthdekho.theme'); } catch (e) {}
+        var dark = saved === 'dark' || (saved !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

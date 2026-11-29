@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { getRecommendationHistory, requestRecommendations } from '../api/healthDekhoApi.js';
 import { useApi } from '../hooks/useApi.js';
 import { Alert, Badge, EmptyState, ErrorAlert, Spinner } from '../components/ui.jsx';
+import { RecommendArt } from '../components/illustrations.jsx';
 import { formatDateTime, formatEnum, formatMoney, formatTerm, todayIso } from '../utils/format.js';
 
 const TERM_OPTIONS = [1, 5, 10, 15, 20, 25, 30];
@@ -108,6 +109,7 @@ export default function RecommendationsPage() {
             always come from HealthDekho, not the AI.
           </p>
         </div>
+        <RecommendArt className="page-header__art" />
       </div>
 
       <form className="card form-columns" onSubmit={handleSubmit} noValidate>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getInstallments, getPaymentHistory, getPolicyDetails, payInstallments } from '../api/healthDekhoApi.js';
 import { Alert, Badge, DetailList, EmptyState, ErrorAlert, Spinner } from '../components/ui.jsx';
+import { PaymentsArt } from '../components/illustrations.jsx';
 import { formatDate, formatEnum, formatMoney, formatTerm } from '../utils/format.js';
 import { selectedOutstanding, validatePayment, visibleInstallments } from '../utils/payments.js';
 
@@ -117,6 +118,7 @@ export default function PaymentsPage() {
           <h1>Premium payments</h1>
           <p className="muted">Find a policy by its identifier to see its premium schedule and record payments.</p>
         </div>
+        <PaymentsArt className="page-header__art" />
       </div>
 
       <form className="card search-bar" onSubmit={handleSearch}>

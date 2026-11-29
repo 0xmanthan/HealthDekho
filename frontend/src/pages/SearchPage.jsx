@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { searchPolicies } from '../api/healthDekhoApi.js';
 import { Alert, Badge, ErrorAlert, Pagination, Spinner } from '../components/ui.jsx';
+import { SearchArt } from '../components/illustrations.jsx';
 import { formatDate, formatEnum, formatMoney, todayIso } from '../utils/format.js';
 import { buildSearchCriteria } from '../utils/search.js';
 
@@ -84,6 +85,12 @@ export default function SearchPage() {
 
       <ErrorAlert error={error} onClose={() => setError(null)} />
       {loading && !results && <Spinner label="Searching policies…" />}
+      {!loading && !results && (
+        <section className="card empty-art">
+          <SearchArt className="empty-art__img" />
+          <p className="muted">Enter a policy identifier or a customer name above to find policies.</p>
+        </section>
+      )}
 
       {results && (
         <section className="card">

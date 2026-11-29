@@ -1,5 +1,7 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
+import ThemeToggle from './ThemeToggle.jsx';
+import UserAvatar from './UserAvatar.jsx';
 
 const LINKS = [
   { to: '/dashboard', label: 'Dashboard' },
@@ -33,7 +35,9 @@ export default function Layout() {
             ))}
           </nav>
           <div className="topbar__user">
+            <UserAvatar name={customer?.fullName} />
             <span className="topbar__name">{customer?.fullName}</span>
+            <ThemeToggle />
             <button type="button" className="btn btn--ghost btn--small" onClick={handleLogout}>
               Log out
             </button>

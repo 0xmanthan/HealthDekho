@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { getRegistrationPreview, registerPolicy } from '../api/healthDekhoApi.js';
 import { useApi } from '../hooks/useApi.js';
 import { Alert, DetailList, ErrorAlert, Spinner } from '../components/ui.jsx';
+import { ApprovedArt } from '../components/illustrations.jsx';
 import { formatDate, formatEnum, formatMoney, formatTerm, todayIso } from '../utils/format.js';
 
 /**
@@ -52,6 +53,7 @@ export default function RegisterPolicyPage() {
           <h1>Policy registered</h1>
         </div>
         <section className="card">
+          <ApprovedArt className="success-art" />
           <Alert type="success" title={confirmation.message}>
             Your policy identifier is <strong className="mono">{confirmation.policyNumber}</strong>.
           </Alert>

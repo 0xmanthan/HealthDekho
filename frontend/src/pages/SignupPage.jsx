@@ -3,6 +3,8 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { signup } from '../api/healthDekhoApi.js';
 import { ErrorAlert } from '../components/ui.jsx';
+import { FamilyArt } from '../components/illustrations.jsx';
+import ThemeToggle from '../components/ThemeToggle.jsx';
 import { todayIso } from '../utils/format.js';
 import { validateSignup } from '../utils/signup.js';
 
@@ -61,10 +63,14 @@ export default function SignupPage() {
 
   return (
     <div className="login">
+      <ThemeToggle className="theme-toggle--floating" />
       <div className="login__panel">
         <div className="login__brand">
-          <span className="brand__mark brand__mark--large" aria-hidden="true">+</span>
-          <h1>HealthDekho</h1>
+          <FamilyArt className="login__art" />
+          <h1>
+            <span className="brand__mark" aria-hidden="true">+</span>
+            HealthDekho
+          </h1>
           <p>Create your account to view your policies, pay premiums and get personalised recommendations.</p>
         </div>
 

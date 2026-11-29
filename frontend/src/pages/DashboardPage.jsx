@@ -3,6 +3,7 @@ import { useAuth } from '../auth/AuthContext.jsx';
 import { getAvailableProducts, getMyPolicies } from '../api/healthDekhoApi.js';
 import { useApi } from '../hooks/useApi.js';
 import { Badge, EmptyState, ErrorAlert, Spinner } from '../components/ui.jsx';
+import { EmptyFolderArt } from '../components/illustrations.jsx';
 import { formatDate, formatEnum, formatMoney, formatTerm } from '../utils/format.js';
 
 /** FR-1: the customer's registered policies and the products they can still register for. */
@@ -28,7 +29,10 @@ export default function DashboardPage() {
         <ErrorAlert error={policies.error} />
         {policies.loading && <Spinner label="Loading your policies…" />}
         {!policies.loading && !policies.error && policies.data?.length === 0 && (
-          <EmptyState>You have not registered any policies yet. Choose a product below to get started.</EmptyState>
+          <div className="empty-art">
+            <EmptyFolderArt className="empty-art__img" />
+            <p className="muted">You have not registered any policies yet. Choose a product below to get started.</p>
+          </div>
         )}
         {!policies.loading && policies.data?.length > 0 && (
           <div className="table-wrap">
