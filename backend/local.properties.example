@@ -12,3 +12,13 @@ AWS_SECRET_ACCESS_KEY=
 AWS_SESSION_TOKEN=
 # Claude model ID on Bedrock. If your account needs a cross-region inference profile, use that ID instead.
 BEDROCK_MODEL_ID=anthropic.claude-opus-5-5
+
+# Local AI instead of Bedrock (Bedrock can't be reached from the company VM): start llama-server first, see README.
+#AI_PROVIDER=openai
+
+# Optional: the shared login password and staff logins (dev defaults: Dekho@Dev2026, staff.desk@example.com)
+#APP_SHARED_PASSWORD=
+#STAFF_EMAILS=
+
+# Optional: integration-test database (default jdbc:postgresql://localhost:5434/healthdekho_test, DB_USERNAME/DB_PASSWORD)
+#TEST_DB_URL=

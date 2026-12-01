@@ -31,6 +31,37 @@ The tables are the team's shared schema: `src/main/resources/schema.sql` and its
 
 Login: there are no per-user passwords. Every customer logs in with their email and one shared password, `APP_SHARED_PASSWORD` (dev default `Dekho@Dev2026`). Emails listed in `STAFF_EMAILS` (comma-separated; dev default `staff.desk@example.com`) log in as staff and can only use policy search. Sample customers (from `data.sql`): `rahul@gmail.com`, `priya@gmail.com`, `amit@gmail.com` (one policy each), `neha@gmail.com`, `vikas@gmail.com` (none).
 
+## Local AI on the VM (llama.cpp)
+
+Bedrock can't be reached from the company VM, so for local testing a small model runs on the VM itself through llama.cpp's OpenAI-compatible `llama-server`. The deployed app keeps using Bedrock.
+
+1. Download llama.cpp and the model (PowerShell):
+
+   ```powershell
+   mkdir C:\llama -Force; cd C:\llama
+   $a = (irm "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30").assets | ? name -like "llama-*-bin-win-cpu-x64.zip" | select -First 1
+   iwr $a.browser_download_url -OutFile llama.zip; Expand-Archive llama.zip . -Force
+   curl.exe -L -o qwen.gguf https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
+   ```
+
+2. Start it and keep the window open (ready at `server is listening on http://127.0.0.1:11434`):
+
+   ```powershell
+   cd C:\llama; .\llama-server.exe -m .\qwen.gguf --alias qwen2.5-1.5b --port 11434 -c 2048 -t $env:NUMBER_OF_PROCESSORS
+   ```
+
+   `--alias` makes the server report the model as `qwen2.5-1.5b`, which is what gets stored in `ai_model`.
+
+3. Add `AI_PROVIDER=openai` to `backend/local.properties` and start the backend. The first answer can take a minute. Remove the line to go back to Bedrock. `LOCAL_AI_BASE_URL` and `LOCAL_AI_MODEL` change the server address and model name.
+
+| Error | Fix |
+|---|---|
+| `llama-server.exe is not recognized` | Type `.\` in front (PowerShell) |
+| 503 and `Connection refused` in the log | The llama window from step 2 isn't running |
+| `Read timed out` | The VM is slow; wait, or raise `spring.http.client.read-timeout` |
+
+A 1.5B model is good enough to check the wiring, not the quality of the advice.
+
 ## Serving the web app from the jar
 
 `mvnw -Pbundle-frontend package` packs `../frontend/dist` into the jar (run `npm run build` in `frontend/` first, with `VITE_BASE_PATH` set to the same sub-path as `APP_BASE_PATH`). The jar then serves the React app and the API from one origin. Page paths that are not files (`/dashboard`, `/payments`, ...) get `index.html` so React Router can handle them; `/api/...` and missing files stay 404. Pages need no token; every `/api` endpoint except login still does. `deploy/build-beanstalk.ps1` does all of this.
@@ -65,7 +96,7 @@ FR-2 notes:
 - If the AI fails, the response is 503 and nothing is saved. No database transaction is held open during the AI call.
 - Each recommended product is one row in `policy_recommendations` (the shared table): customer, product, age, reason, suitability (`HIGH`/`MEDIUM`/`LOW` in `suitability_description`) and model name (`ai_model`). `customer_goal` holds the goals plus any preferred type and term. Rows of one request share `created_at`; their id order is the rank. A recommendation shows as selected once the customer holds that product. When no product fits, nothing is saved.
 - Rows written by other apps on the shared database may carry free text as suitability; they are shown without a suitability badge.
-- The model is **Claude on Amazon Bedrock**, called through Spring AI's Bedrock Converse integration. A live call needs AWS credentials with `bedrock:InvokeModel` permission and access to the model in the chosen region. The tests stub the model, so they need no AWS access.
+- The model is **Claude on Amazon Bedrock**, called through Spring AI's Bedrock Converse integration. A live call needs AWS credentials with `bedrock:InvokeModel` permission and access to the model in the chosen region (on Beanstalk: the instance role). For local testing, `AI_PROVIDER=openai` switches to llama.cpp (see below). The tests stub the model, so they need no AWS access.
 
 FR-5 notes:
 - Search covers **all customers' policies**, as the spec describes (name search, pagination for large result sets). Any logged-in user can use it. To limit it to staff, add a role check on `PolicySearchController`.

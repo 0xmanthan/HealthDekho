@@ -85,6 +85,11 @@
 			<groupId>org.springframework.ai</groupId>
 			<artifactId>spring-ai-starter-model-bedrock-converse</artifactId>
 		</dependency>
+		<!-- Local testing only: any OpenAI-compatible server, e.g. llama.cpp on the VM (AI_PROVIDER=openai) -->
+		<dependency>
+			<groupId>org.springframework.ai</groupId>
+			<artifactId>spring-ai-starter-model-openai</artifactId>
+		</dependency>
 
 		<dependency>
 			<groupId>org.projectlombok</groupId>
