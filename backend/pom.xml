@@ -19,6 +19,8 @@
 		<!-- Newer than Boot 3.5.7's 1.18.42, which crashes javac on JDK 26+ (EndPosTable error). -->
 		<lombok.version>1.18.48</lombok.version>
 		<spring-ai.version>1.1.8</spring-ai.version>
+		<!-- Spring Cloud AWS 3.4.x is the line for Spring Boot 3.5 -->
+		<spring-cloud-aws.version>3.4.2</spring-cloud-aws.version>
 	</properties>
 
 	<dependencyManagement>
@@ -27,6 +29,13 @@
 				<groupId>org.springframework.ai</groupId>
 				<artifactId>spring-ai-bom</artifactId>
 				<version>${spring-ai.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-dependencies</artifactId>
+				<version>${spring-cloud-aws.version}</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
@@ -63,6 +72,12 @@
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
 			<scope>runtime</scope>
+		</dependency>
+
+		<!-- prod: database credentials from AWS Secrets Manager (spring.config.import=aws-secretsmanager:...) -->
+		<dependency>
+			<groupId>io.awspring.cloud</groupId>
+			<artifactId>spring-cloud-aws-starter-secrets-manager</artifactId>
 		</dependency>
 
 		<!-- AI: Claude on Amazon Bedrock through the Converse API (AWS credentials from config or the default chain) -->

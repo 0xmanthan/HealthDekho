@@ -104,6 +104,9 @@ The customer is always taken from the token, never from request parameters.
 | `DB_URL` | `jdbc:postgresql://localhost:5434/healthdekho` | |
 | `DB_USERNAME` / `DB_PASSWORD` | `postgres` / empty | |
 | `JWT_SECRET` | dev profile has a dev-only key | **Required in prod**, at least 32 characters. Startup fails without it |
+| `APP_SHARED_PASSWORD` | dev profile: `Dekho@Dev2026` | **Required in prod**. The one login password for every user. Startup fails without it |
+| `STAFF_EMAILS` | dev profile: `staff.desk@example.com` | Comma-separated staff logins (policy search only) |
+| `SECRET_NAME` | none | prod only: AWS Secrets Manager secret with the database credentials, read with the instance role. Keys `SPRING_DATASOURCE_URL`/`_USERNAME`/`_PASSWORD`, or the standard RDS format (`host`, `port`, `dbname`, `username`, `password`) |
 | `AWS_REGION` | `us-east-1` | Bedrock region where the model is enabled |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`) | empty | Leave empty to use the AWS default credential chain (`aws configure` / `aws sso login` profile, or an IAM role). Until credentials work, AI calls return 503 and the rest of the app still works |
 | `BEDROCK_MODEL_ID` | `anthropic.claude-opus-5-5` | Use an inference-profile ID instead if your account requires one |
