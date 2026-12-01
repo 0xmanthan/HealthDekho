@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { useAuth } from '../auth/AuthContext.jsx';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { homePathFor, useAuth } from '../auth/AuthContext.jsx';
 import { Alert, ErrorAlert } from '../components/ui.jsx';
 import { ShieldArt } from '../components/illustrations.jsx';
 import ThemeToggle from '../components/ThemeToggle.jsx';
@@ -9,17 +9,16 @@ export default function LoginPage() {
   const { isAuthenticated, login, expiredNotice } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const signedUpEmail = location.state?.signedUpEmail;
-  const [email, setEmail] = useState(signedUpEmail ?? '');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
   const redirectTo = location.state?.from?.pathname
     ? `${location.state.from.pathname}${location.state.from.search ?? ''}`
-    : '/dashboard';
+    : null;
 
-  if (isAuthenticated) return <Navigate to={redirectTo} replace />;
+  if (isAuthenticated) return <Navigate to={redirectTo ?? '/'} replace />;
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -30,8 +29,8 @@ export default function LoginPage() {
     }
     setSubmitting(true);
     try {
-      await login(email, password);
-      void navigate(redirectTo, { replace: true });
+      const user = await login(email, password);
+      void navigate(redirectTo ?? homePathFor(user), { replace: true });
     } catch (err) {
       setError(err);
       setPassword('');
@@ -54,13 +53,8 @@ export default function LoginPage() {
         </div>
 
         <form className="card login__form" onSubmit={handleSubmit} noValidate>
-          <h2>Customer login</h2>
-          {signedUpEmail && !error && (
-            <Alert type="success" title="Account created">
-              Welcome{location.state?.signedUpName ? `, ${location.state.signedUpName}` : ''}! Log in with your new password.
-            </Alert>
-          )}
-          {expiredNotice && !error && !signedUpEmail && (
+          <h2>Log in</h2>
+          {expiredNotice && !error && (
             <Alert type="info">Your session has ended. Please log in again.</Alert>
           )}
           <ErrorAlert error={error} />
@@ -74,7 +68,7 @@ export default function LoginPage() {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
               required
-              autoFocus={!signedUpEmail}
+              autoFocus
             />
           </label>
           <label className="field">
@@ -85,15 +79,12 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
-              autoFocus={Boolean(signedUpEmail)}
             />
           </label>
           <button type="submit" className="btn btn--primary btn--block" disabled={submitting}>
             {submitting ? 'Logging in…' : 'Log in'}
           </button>
-          <p className="login__switch">
-            New to HealthDekho? <Link to="/signup">Create an account</Link>
-          </p>
+          <p className="login__switch">Use your registered email and the HealthDekho access password.</p>
         </form>
       </div>
     </div>

@@ -13,8 +13,6 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import org.springframework.security.authentication.DisabledException;
-import org.springframework.security.authentication.LockedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -45,11 +43,6 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> badCredentials(HttpServletRequest req) {
         // Same message for unknown email and wrong password, so accounts can't be enumerated.
         return error(HttpStatus.UNAUTHORIZED, "Invalid email or password.", req);
-    }
-
-    @ExceptionHandler({DisabledException.class, LockedException.class})
-    ResponseEntity<ApiError> accountUnavailable(HttpServletRequest req) {
-        return error(HttpStatus.FORBIDDEN, "This account is not active. Please contact HealthDekho support.", req);
     }
 
     @ExceptionHandler(ResourceNotFoundException.class)

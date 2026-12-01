@@ -2,48 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { formatDate, formatEnum, formatMoney, formatTerm, todayIso } from './format.js';
 import { buildSearchCriteria } from './search.js';
 import { selectedOutstanding, validatePayment, visibleInstallments } from './payments.js';
-import { validateSignup } from './signup.js';
-
-describe('validateSignup', () => {
-  const today = new Date(2026, 10, 25);
-  const valid = {
-    fullName: 'Priya Nair',
-    email: 'priya@example.com',
-    password: 'Secure123',
-    confirmPassword: 'Secure123',
-    dateOfBirth: '1995-06-15',
-    phone: '',
-  };
-
-  it('accepts a valid form (phone optional)', () => {
-    expect(validateSignup(valid, today)).toEqual({});
-    expect(validateSignup({ ...valid, phone: '9876500001' }, today)).toEqual({});
-  });
-
-  it('flags each invalid field with the backend wording', () => {
-    const errors = validateSignup(
-      { fullName: 'R2D2', email: 'nope', password: 'letters', confirmPassword: 'x', dateOfBirth: '', phone: '123' },
-      today,
-    );
-    expect(errors).toEqual({
-      fullName: "Full name can contain only letters, spaces, . ' and -",
-      email: 'Enter a valid email address',
-      password: 'Password must be 8 to 72 characters',
-      confirmPassword: 'Passwords do not match',
-      dateOfBirth: 'Date of birth is required',
-      phone: 'Enter a 10-digit mobile number',
-    });
-    expect(validateSignup({ ...valid, password: 'lettersonly', confirmPassword: 'lettersonly' }, today).password).toBe(
-      'Password must contain at least one letter and one number',
-    );
-  });
-
-  it('requires an adult, counting the 18th birthday itself', () => {
-    expect(validateSignup({ ...valid, dateOfBirth: '2008-11-25' }, today)).toEqual({});
-    expect(validateSignup({ ...valid, dateOfBirth: '2008-11-26' }, today).dateOfBirth).toMatch(/at least 18/);
-    expect(validateSignup({ ...valid, dateOfBirth: '2030-01-01' }, today).dateOfBirth).toMatch(/in the past/);
-  });
-});
 
 describe('format', () => {
   it('formats rupees with Indian grouping', () => {

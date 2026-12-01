@@ -3,12 +3,6 @@ import { request } from './client.js';
 /** One function per backend endpoint, so pages never build URLs themselves. */
 
 // FR-1 authentication & dashboard
-export const signup = ({ fullName, email, password, dateOfBirth, phone }) =>
-  request('/api/auth/signup', {
-    method: 'POST',
-    body: { fullName, email, password, dateOfBirth, phone: phone || undefined },
-    auth: false,
-  });
 export const login = (email, password) =>
   request('/api/auth/login', { method: 'POST', body: { email, password }, auth: false });
 export const getProfile = () => request('/api/auth/me');

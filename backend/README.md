@@ -26,7 +26,7 @@ Spring Boot 3.5.7 / Java 21 REST API for the HealthDekho insurance management sy
 
 On startup Flyway creates the schema (`db/migration`). In the default `dev` profile it also loads the spec's sample data (`db/seed`). The `prod` profile loads the schema only.
 
-Sample logins (dev profile): `aarav.sharma@example.com`, `meera.iyer@example.com`, `rohan.verma@example.com`. The shared dev password is in the header comment of `src/main/resources/db/seed/V100__sample_data.sql`.
+Login: there are no per-user passwords. Every customer logs in with their email and one shared password, `APP_SHARED_PASSWORD` (dev default `Dekho@Dev2026`). Emails listed in `STAFF_EMAILS` (comma-separated; dev default `staff.desk@example.com`) log in as staff and can only use policy search. Sample customers (dev profile): `aarav.sharma@example.com`, `meera.iyer@example.com`, `rohan.verma@example.com`.
 
 ## API
 
@@ -34,8 +34,7 @@ Authentication is a stateless JWT. Call `POST /api/auth/login`, then send `Autho
 
 | Method | Path | FR | Notes |
 |---|---|---|---|
-| POST | `/api/auth/signup` | FR-1 | No token needed. Body `{fullName, email, password, dateOfBirth, phone?}`. 201 with the profile, then log in. 409 if the email is already registered (any letter case). 400 with field errors for invalid input or anyone under 18. Passwords need 8–72 characters including a letter and a number, and are stored as BCrypt hashes |
-| POST | `/api/auth/login` | FR-1 | Body `{email, password}`. 401 `Invalid email or password.` on failure |
+| POST | `/api/auth/login` | FR-1 | Body `{email, password}`. The email must belong to a customer (or `STAFF_EMAILS`) and the password must equal `APP_SHARED_PASSWORD`. 401 `Invalid email or password.` on failure. The profile has `role` CUSTOMER or STAFF; staff get 403 on every endpoint except `/api/auth/me` and `/api/policy-search` |
 | GET | `/api/auth/me` | FR-1 | Logged-in customer's profile |
 | GET | `/api/dashboard/policies` | FR-1 | Logged-in customer's registered policies |
 | GET | `/api/dashboard/available-products` | FR-1 | Active products the customer hasn't registered. `productId` feeds Register |

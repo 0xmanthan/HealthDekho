@@ -63,6 +63,11 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
+/** Where a user lands after login: staff only have Policy Search. */
+export function homePathFor(customer) {
+  return customer?.role === 'STAFF' ? '/search' : '/dashboard';
+}
+
 export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) throw new Error('useAuth must be used inside <AuthProvider>');

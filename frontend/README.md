@@ -13,7 +13,7 @@ It talks only to the Spring Boot API in `../backend`.
    npm run dev
    ```
 
-3. Open http://localhost:5173, choose **Create an account**, sign up, then log in with the new account. Or log in with a sample customer such as `aarav.sharma@example.com`. The dev password is in the header of `backend/src/main/resources/db/seed/V100__sample_data.sql`.
+3. Open http://localhost:5173 and log in with a sample customer such as `aarav.sharma@example.com` and the shared password (dev default `Dekho@Dev2026`, see `healthdekho.auth.shared-password` in `backend/src/main/resources/application-dev.properties`). A staff email from `STAFF_EMAILS` (dev: `staff.desk@example.com`) only sees Policy Search.
 
 In development, Vite forwards every `/api/...` call to the backend (`vite.config.js`), so the browser makes no cross-origin requests. To use another backend address, copy `.env.example` to `.env.local` and set `VITE_BACKEND_URL`.
 
@@ -28,7 +28,6 @@ In development, Vite forwards every `/api/...` call to the backend (`vite.config
 
 | Route | Requirement | What it does |
 |---|---|---|
-| `/signup` | FR-1 | New customer account: name, email, date of birth, optional mobile, password and confirmation. Errors show next to each field. On success it goes to login with the email filled in |
 | `/login` | FR-1 | Customer login. Shows the API's error message for invalid credentials, and links to sign-up |
 | `/dashboard` | FR-1 | **My policies** table and **Available insurance products** table, with a **Register** button on each product |
 | `/recommendations` | FR-2 | Date of birth, goals, preferred term and type in; AI-ranked products out (reason and suitability), each with **Register**. Also shows earlier recommendations |

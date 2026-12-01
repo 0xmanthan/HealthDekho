@@ -19,8 +19,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class AuthAndDashboardIntegrationTest {
 
-    /** Dev seed password, see db/seed/V100__sample_data.sql. */
+    /** Dev shared password (healthdekho.auth.shared-password in application-dev.properties). */
     private static final String SEED_PASSWORD = "Dekho@Dev2026";
+    /** Dev staff login (healthdekho.auth.staff-emails in application-dev.properties). */
+    private static final String STAFF_EMAIL = "staff.desk@example.com";
 
     @Autowired MockMvc mvc;
 
@@ -48,7 +50,63 @@ class AuthAndDashboardIntegrationTest {
                 .andExpect(jsonPath("$.tokenType").value("Bearer"))
                 .andExpect(jsonPath("$.customer.customerId").value(1001))
                 .andExpect(jsonPath("$.customer.fullName").value("Aarav Sharma"))
+                .andExpect(jsonPath("$.customer.role").value("CUSTOMER"))
                 .andExpect(jsonPath("$.customer.passwordHash").doesNotExist());
+    }
+
+    @Test
+    void everyCustomerUsesTheSharedPassword() throws Exception {
+        for (String email : new String[]{"meera.iyer@example.com", "rohan.verma@example.com"}) {
+            mvc.perform(post("/api/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(loginBody(email, SEED_PASSWORD)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.customer.email").value(email));
+        }
+    }
+
+    @Test
+    void signupIsGone() throws Exception {
+        mvc.perform(post("/api/auth/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fullName": "New Person", "email": "new@example.com", "password": "Secret123",
+                                 "dateOfBirth": "1990-01-01"}"""))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void staffLoginCanSearchButNotOpenCustomerPages() throws Exception {
+        String body = mvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginBody("Staff.Desk@example.com", SEED_PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customer.role").value("STAFF"))
+                .andExpect(jsonPath("$.customer.email").value(STAFF_EMAIL))
+                .andExpect(jsonPath("$.customer.customerId").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        String bearer = "Bearer " + JsonPath.read(body, "$.accessToken");
+
+        mvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("STAFF"));
+        mvc.perform(get("/api/policy-search").param("customerName", "aarav").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/dashboard/policies").header(HttpHeaders.AUTHORIZATION, bearer))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.message").value("This page is only available to customers."));
+        mvc.perform(post("/api/recommendations").header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"insuranceGoals\": \"cover\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void staffEmailStillNeedsTheSharedPassword() throws Exception {
+        mvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginBody(STAFF_EMAIL, "wrong-password")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message").value("Invalid email or password."));
     }
 
     @Test
