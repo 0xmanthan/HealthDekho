@@ -52,13 +52,15 @@ const BADGE_TONES = {
   PARTIALLY_PAID: 'amber',
   OVERDUE: 'red',
   MATURED: 'grey',
-  CANCELLED: 'grey',
+  LAPSED: 'red',
   HIGH: 'green',
   MEDIUM: 'amber',
   LOW: 'grey',
 };
 
 export function Badge({ value }) {
+  // e.g. a recommendation written by another app on the shared database has no HIGH/MEDIUM/LOW suitability
+  if (!value) return <span className="muted">—</span>;
   return <span className={`badge badge--${BADGE_TONES[value] ?? 'grey'}`}>{formatEnum(value)}</span>;
 }
 

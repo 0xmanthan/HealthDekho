@@ -2,7 +2,7 @@ package com.healthDekho.backend.dto.payment;
 
 import com.healthDekho.backend.entity.enums.PaymentMethod;
 import com.healthDekho.backend.entity.enums.PaymentStatus;
-import com.healthDekho.backend.entity.enums.PolicyStatus;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -17,7 +17,7 @@ public record PaymentResultResponse(
         BigDecimal penaltyApplied,
         List<Receipt> receipts,
         BigDecimal policyOutstandingAmount,
-        PolicyStatus policyStatus,
+        PolicyDisplayStatus policyStatus,
         String message) {
 
     public record Receipt(

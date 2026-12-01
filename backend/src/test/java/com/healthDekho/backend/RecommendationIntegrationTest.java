@@ -6,11 +6,13 @@ import com.healthDekho.backend.ai.RecommendationModel.Candidate;
 import com.healthDekho.backend.ai.RecommendationModel.Input;
 import com.healthDekho.backend.ai.RecommendationModel.ModelResult;
 import com.healthDekho.backend.ai.RecommendationModel.Pick;
-import com.healthDekho.backend.entity.AiRecommendationRequest;
+import com.healthDekho.backend.entity.PolicyRecommendation;
 import com.healthDekho.backend.entity.enums.PolicyType;
-import com.healthDekho.backend.repository.AiRecommendationItemRepository;
-import com.healthDekho.backend.repository.AiRecommendationRequestRepository;
+import com.healthDekho.backend.repository.CustomerRepository;
+import com.healthDekho.backend.repository.InsuranceProductRepository;
+import com.healthDekho.backend.repository.PolicyRecommendationRepository;
 import com.healthDekho.backend.support.MutableClock;
+import com.healthDekho.backend.support.SharedSeed;
 import com.healthDekho.backend.support.TestClockConfig;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
@@ -23,14 +25,16 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDate;
 import java.util.List;
 
+import static com.healthDekho.backend.support.SharedSeed.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,43 +46,42 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /**
- * FR-2 end to end with the AI model mocked (no API key needed). Aarav (1001, born 1990-04-15) holds
- * HD-TERM-001, so his candidates are HD-HEALTH-001 (ages 18-65) and HD-SAV-001 (ages 21-55).
+ * FR-2 on the shared seed with the AI model mocked (no API key needed). Rahul (36 on 2026-12-01) holds
+ * HEALTH001, so his candidates are LIFE001 (ages 18-60), MOTOR001 (18-80) and HEALTH002 (18-65).
+ * The seed already has one recommendation for him (HEALTH002, written by another app).
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@ActiveProfiles({"dev", "test"})
 @Transactional
 @Import(TestClockConfig.class)
 class RecommendationIntegrationTest {
 
-    private static final String SEED_PASSWORD = "Dekho@Dev2026";
-    private static final LocalDate TODAY = LocalDate.of(2026, 12, 1);
-
     @MockitoBean RecommendationModel model;
     @Autowired MockMvc mvc;
     @Autowired MutableClock clock;
-    @Autowired AiRecommendationRequestRepository requests;
-    @Autowired AiRecommendationItemRepository items;
+    @Autowired CustomerRepository customers;
+    @Autowired InsuranceProductRepository products;
+    @Autowired PolicyRecommendationRepository recommendations;
+    @Autowired JdbcTemplate jdbc;
 
-    private String aarav;
+    private String rahul;
+    private long rahulId;
 
     @BeforeEach
     void login() throws Exception {
         clock.reset();
-        aarav = tokenFor("aarav.sharma@example.com");
+        rahul = SharedSeed.tokenFor(mvc, RAHUL);
+        rahulId = customers.findByEmailIgnoreCase(RAHUL).orElseThrow().getCustomerId();
+        // Seed rows are stamped when the test database was seeded; make them older than anything a test writes.
+        jdbc.update("update policy_recommendations set created_at = timestamp '2026-01-01 10:00' where customer_id = ?",
+                rahulId);
         clock.setDate(TODAY);
     }
 
     @AfterEach
     void resetClock() {
         clock.reset();
-    }
-
-    private String tokenFor(String email) throws Exception {
-        String body = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(email, SEED_PASSWORD)))
-                .andReturn().getResponse().getContentAsString();
-        return JsonPath.read(body, "$.accessToken");
     }
 
     private ResultActions recommend(String token, String json) throws Exception {
@@ -96,31 +99,33 @@ class RecommendationIntegrationTest {
 
     @Test
     void recommendationsAreRestrictedValidatedAndSaved() throws Exception {
-        when(model.recommend(any())).thenReturn(new ModelResult("anthropic.claude-test", List.of(
-                new Pick("HD-FAKE-999", 1, "HIGH", "Invented product"),             // not in DB
-                new Pick("HD-TERM-001", 2, "HIGH", "Already owned"),                // not a candidate
-                new Pick("hd-sav-001", 3, "high", "Savings match your wealth goal."),
-                new Pick("HD-SAV-001", 4, "LOW", "Duplicate"),                      // duplicate
-                new Pick("HD-HEALTH-001", 5, "MAYBE", "Bad suitability"),           // invalid suitability
-                new Pick("HD-HEALTH-001", 6, "MEDIUM", "Health cover for the family."))));
-        long before = requests.count();
+        when(model.recommend(any())).thenReturn(new ModelResult("qwen2.5-1.5b", List.of(
+                new Pick("FAKE999", 1, "HIGH", "Invented product"),                 // not in DB
+                new Pick("HEALTH001", 2, "HIGH", "Already owned"),                  // not a candidate
+                new Pick("health002", 3, "high", "Family cover on top of your plan."),
+                new Pick("HEALTH002", 4, "LOW", "Duplicate"),                       // duplicate
+                new Pick("MOTOR001", 5, "MAYBE", "Bad suitability"),                // invalid suitability
+                new Pick("MOTOR001", 6, "MEDIUM", "Covers your vehicle."))));
+        long before = recommendations.count();
 
-        String body = recommend(aarav, """
-                {"insuranceGoals": "Family income protection", "preferredTermMonths": 240, "preferredPolicyType": "TERM"}
+        String body = recommend(rahul, """
+                {"insuranceGoals": "Cover for my family", "preferredTermMonths": 60, "preferredPolicyType": "HEALTH"}
                 """)
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.requestId", notNullValue()))
                 .andExpect(jsonPath("$.calculatedAge").value(36))
+                .andExpect(jsonPath("$.requestedAt", notNullValue()))
                 .andExpect(jsonPath("$.recommendations", hasSize(2)))
                 .andExpect(jsonPath("$.recommendations[0].rank").value(1))
-                .andExpect(jsonPath("$.recommendations[0].productCode").value("HD-SAV-001"))
+                .andExpect(jsonPath("$.recommendations[0].productCode").value("HEALTH002"))
                 .andExpect(jsonPath("$.recommendations[0].suitability").value("HIGH"))
-                .andExpect(jsonPath("$.recommendations[0].recommendationReason").value("Savings match your wealth goal."))
+                .andExpect(jsonPath("$.recommendations[0].recommendationReason").value("Family cover on top of your plan."))
                 // product figures come from the database
-                .andExpect(jsonPath("$.recommendations[0].premiumAmount").value(7500.00))
-                .andExpect(jsonPath("$.recommendations[0].termMonths").value(120))
+                .andExpect(jsonPath("$.recommendations[0].premiumAmount").value(2000.00))
+                .andExpect(jsonPath("$.recommendations[0].termMonths").value(60))
+                .andExpect(jsonPath("$.recommendations[0].selectedForRegistration").value(false))
                 .andExpect(jsonPath("$.recommendations[1].rank").value(2))
-                .andExpect(jsonPath("$.recommendations[1].productCode").value("HD-HEALTH-001"))
+                .andExpect(jsonPath("$.recommendations[1].productCode").value("MOTOR001"))
                 .andExpect(jsonPath("$.recommendations[1].suitability").value("MEDIUM"))
                 .andExpect(jsonPath("$.message").doesNotExist())
                 .andReturn().getResponse().getContentAsString();
@@ -128,78 +133,66 @@ class RecommendationIntegrationTest {
         // the model only saw eligible, not-yet-owned products and no identifying data
         Input input = capturedInput();
         assertThat(input.candidates()).extracting(Candidate::productCode)
-                .containsExactlyInAnyOrder("HD-HEALTH-001", "HD-SAV-001");
+                .containsExactlyInAnyOrder("LIFE001", "MOTOR001", "HEALTH002");
         assertThat(input.age()).isEqualTo(36);
-        assertThat(input.preferredPolicyType()).isEqualTo(PolicyType.TERM);
+        assertThat(input.preferredPolicyType()).isEqualTo(PolicyType.HEALTH);
         assertThat(input.maxRecommendations()).isEqualTo(3);
 
-        // saved for audit
-        assertThat(requests.count()).isEqualTo(before + 1);
+        // saved as one row per product, sharing one timestamp, in rank order
+        assertThat(recommendations.count()).isEqualTo(before + 2);
         long requestId = JsonPath.<Number>read(body, "$.requestId").longValue();
-        AiRecommendationRequest saved = requests.findById(requestId).orElseThrow();
-        assertThat(saved.getCalculatedAge()).isEqualTo(36);
-        assertThat(saved.getModelName()).isEqualTo("anthropic.claude-test");
-        assertThat(saved.getModelVersion()).isEqualTo("deployment-v1");
-        assertThat(saved.getPromptVersion()).isEqualTo("rec-v1");
-        assertThat(saved.getPreferredTermMonths()).isEqualTo(240);
-        assertThat(saved.getItems()).hasSize(2);
+        List<PolicyRecommendation> rows = recommendations.findByCustomerNewestFirst(rahulId).subList(0, 2);
+        assertThat(rows).extracting(PolicyRecommendation::getRecommendationId)
+                .containsExactly(requestId, JsonPath.<Number>read(body, "$.recommendations[1].recommendationItemId").longValue());
+        assertThat(rows).allSatisfy(r -> {
+            assertThat(r.getCreatedAt()).isEqualTo(rows.getFirst().getCreatedAt());
+            assertThat(r.getCustomerAge()).isEqualTo(36);
+            assertThat(r.getAiModel()).isEqualTo("qwen2.5-1.5b");
+            assertThat(r.getCustomerGoal()).isEqualTo("Cover for my family; Preferred type: HEALTH; Preferred term: 60 months");
+        });
+        assertThat(rows).extracting(PolicyRecommendation::getSuitabilityDescription).containsExactly("HIGH", "MEDIUM");
     }
 
     @Test
     void providedDateOfBirthDrivesAgeAndEligibility() throws Exception {
         when(model.recommend(any())).thenReturn(new ModelResult("m", List.of()));
+        long before = recommendations.count();
 
-        // 58 on 2026-12-01: too old for Smart Savings (21-55), fine for Family Health (18-65)
-        recommend(aarav, "{\"dateOfBirth\": \"1968-06-01\"}")
+        // 64 on 2026-12-01: too old for Secure Life Plan (18-60)
+        recommend(rahul, "{\"dateOfBirth\": \"1962-06-01\"}")
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.calculatedAge").value(58))
+                .andExpect(jsonPath("$.calculatedAge").value(64))
+                .andExpect(jsonPath("$.requestId").doesNotExist())
                 .andExpect(jsonPath("$.recommendations", empty()))
                 .andExpect(jsonPath("$.message", containsString("No product")));
 
         assertThat(capturedInput().candidates()).extracting(Candidate::productCode)
-                .containsExactly("HD-HEALTH-001");
-    }
-
-    @Test
-    void recommendationCanBeRegisteredAndIsMarkedSelected() throws Exception {
-        when(model.recommend(any())).thenReturn(new ModelResult("m", List.of(
-                new Pick("HD-HEALTH-001", 1, "HIGH", "Annual health cover."))));
-        String body = recommend(aarav, "{\"insuranceGoals\": \"health cover\"}")
-                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
-        long itemId = JsonPath.<Number>read(body, "$.recommendations[0].recommendationItemId").longValue();
-        long productId = JsonPath.<Number>read(body, "$.recommendations[0].productId").longValue();
-
-        clock.reset(); // registration start date defaults to the real "today"
-        mvc.perform(post("/api/policies").header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"productId\": %d, \"recommendationItemId\": %d}".formatted(productId, itemId)))
-                .andExpect(status().isCreated());
-
-        assertThat(items.findById(itemId).orElseThrow().isSelectedForRegistration()).isTrue();
+                .containsExactlyInAnyOrder("MOTOR001", "HEALTH002");
+        assertThat(recommendations.count()).isEqualTo(before);
     }
 
     @Test
     void aiFailureReturns503AndSavesNothing() throws Exception {
         when(model.recommend(any())).thenThrow(new AiUnavailableException("down", null));
-        long before = requests.count();
+        long before = recommendations.count();
 
-        recommend(aarav, "{\"insuranceGoals\": \"anything\"}")
+        recommend(rahul, "{\"insuranceGoals\": \"anything\"}")
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.message", startsWith("AI recommendations are not available right now")));
 
-        assertThat(requests.count()).isEqualTo(before);
+        assertThat(recommendations.count()).isEqualTo(before);
     }
 
     @Test
     void modelIsNotCalledWhenNothingIsLeftToRecommend() throws Exception {
-        clock.reset();
-        for (long productId : new long[]{202, 203}) {
-            mvc.perform(post("/api/policies").header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav)
-                            .contentType(MediaType.APPLICATION_JSON).content("{\"productId\": %d}".formatted(productId)))
+        for (String code : new String[]{"LIFE001", "MOTOR001", "HEALTH002"}) {
+            mvc.perform(post("/api/policies").header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"productId\": %d}".formatted(products.findByProductCode(code).orElseThrow().getProductId())))
                     .andExpect(status().isCreated());
         }
 
-        recommend(aarav, "{\"insuranceGoals\": \"more cover\"}")
+        recommend(rahul, "{\"insuranceGoals\": \"more cover\"}")
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.requestId").doesNotExist())
                 .andExpect(jsonPath("$.recommendations", empty()))
@@ -209,32 +202,54 @@ class RecommendationIntegrationTest {
 
     @Test
     void inputsAreValidated() throws Exception {
-        recommend(aarav, "{}")
+        recommend(rahul, "{}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", startsWith("Provide at least one of")));
-        recommend(aarav, "{\"insuranceGoals\": \"   \"}").andExpect(status().isBadRequest());
-        recommend(aarav, "{\"dateOfBirth\": \"2999-01-01\"}")
+        recommend(rahul, "{\"insuranceGoals\": \"   \"}").andExpect(status().isBadRequest());
+        recommend(rahul, "{\"dateOfBirth\": \"2999-01-01\"}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.dateOfBirth").value("Date of birth must be in the past"));
-        recommend(aarav, "{\"insuranceGoals\": \"%s\"}".formatted("x".repeat(501)))
+        recommend(rahul, "{\"insuranceGoals\": \"%s\"}".formatted("x".repeat(501)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.insuranceGoals").value("Keep insurance goals under 500 characters"));
-        recommend(aarav, "{\"preferredTermMonths\": 0}").andExpect(status().isBadRequest());
-        recommend(aarav, "{\"preferredPolicyType\": \"PET\"}").andExpect(status().isBadRequest());
+        recommend(rahul, "{\"preferredTermMonths\": 0}").andExpect(status().isBadRequest());
+        recommend(rahul, "{\"preferredPolicyType\": \"PET\"}").andExpect(status().isBadRequest());
         verifyNoInteractions(model);
     }
 
     @Test
-    void historyShowsSavedRecommendationsNewestFirst() throws Exception {
-        mvc.perform(get("/api/recommendations").header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].requestId").value(6001))
-                .andExpect(jsonPath("$[0].calculatedAge").value(36))
-                .andExpect(jsonPath("$[0].recommendations[*].productCode", contains("HD-TERM-001", "HD-SAV-001")))
-                .andExpect(jsonPath("$[0].recommendations[0].selectedForRegistration").value(true));
+    void historyGroupsRowsIntoRequestsNewestFirst() throws Exception {
+        when(model.recommend(any()))
+                .thenReturn(new ModelResult("m", List.of(
+                        new Pick("LIFE001", 1, "HIGH", "Long-term protection."),
+                        new Pick("MOTOR001", 2, "LOW", "Vehicle cover."))))
+                .thenReturn(new ModelResult("m", List.of(
+                        new Pick("HEALTH002", 1, "MEDIUM", "Family health cover."))));
+        String older = recommend(rahul, "{\"preferredPolicyType\": \"LIFE\"}")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        clock.setDate(TODAY.plusDays(1));
+        String newer = recommend(rahul, "{\"insuranceGoals\": \"health\"}")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
 
-        mvc.perform(post("/api/recommendations").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"insuranceGoals\":\"x\"}"))
+        mvc.perform(get("/api/recommendations").header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(3)))
+                .andExpect(jsonPath("$[0].requestId").value(JsonPath.<Number>read(newer, "$.requestId").longValue()))
+                .andExpect(jsonPath("$[0].requestedAt").value(JsonPath.<String>read(newer, "$.requestedAt")))
+                .andExpect(jsonPath("$[0].recommendations[*].productCode", contains("HEALTH002")))
+                .andExpect(jsonPath("$[1].requestId").value(JsonPath.<Number>read(older, "$.requestId").longValue()))
+                .andExpect(jsonPath("$[1].requestedAt").value(JsonPath.<String>read(older, "$.requestedAt")))
+                .andExpect(jsonPath("$[1].recommendations[*].productCode", contains("LIFE001", "MOTOR001")))
+                .andExpect(jsonPath("$[1].recommendations[*].rank", contains(1, 2)))
+                .andExpect(jsonPath("$[1].recommendations[*].suitability", contains("HIGH", "LOW")))
+                // the seeded row: written by another app, its suitability is free text
+                .andExpect(jsonPath("$[2].calculatedAge").value(36))
+                .andExpect(jsonPath("$[2].recommendations[0].productCode").value("HEALTH002"))
+                .andExpect(jsonPath("$[2].recommendations[0].suitability", nullValue()))
+                .andExpect(jsonPath("$[2].recommendations[0].recommendationReason")
+                        .value("Family health coverage is suitable based on the stated goal."));
+
+        mvc.perform(get("/api/recommendations"))
                 .andExpect(status().isUnauthorized());
     }
 }

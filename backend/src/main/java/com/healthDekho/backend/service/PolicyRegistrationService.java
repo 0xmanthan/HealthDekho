@@ -4,18 +4,19 @@ import com.healthDekho.backend.config.PaymentProperties;
 import com.healthDekho.backend.dto.policy.PolicyRegistrationResponse;
 import com.healthDekho.backend.dto.policy.RegisterPolicyRequest;
 import com.healthDekho.backend.dto.policy.RegistrationPreviewResponse;
-import com.healthDekho.backend.entity.AiRecommendationItem;
 import com.healthDekho.backend.entity.Customer;
 import com.healthDekho.backend.entity.CustomerPolicy;
 import com.healthDekho.backend.entity.InsuranceProduct;
+import com.healthDekho.backend.entity.PolicyRecommendation;
 import com.healthDekho.backend.entity.PremiumInstallment;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 import com.healthDekho.backend.entity.enums.PolicyStatus;
 import com.healthDekho.backend.exception.BusinessRuleException;
 import com.healthDekho.backend.exception.ResourceNotFoundException;
-import com.healthDekho.backend.repository.AiRecommendationItemRepository;
 import com.healthDekho.backend.repository.CustomerPolicyRepository;
 import com.healthDekho.backend.repository.CustomerRepository;
 import com.healthDekho.backend.repository.InsuranceProductRepository;
+import com.healthDekho.backend.repository.PolicyRecommendationRepository;
 import com.healthDekho.backend.service.PremiumCalculator.ScheduledInstallment;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,7 +39,7 @@ public class PolicyRegistrationService {
     private final CustomerRepository customerRepository;
     private final InsuranceProductRepository productRepository;
     private final CustomerPolicyRepository policyRepository;
-    private final AiRecommendationItemRepository recommendationItemRepository;
+    private final PolicyRecommendationRepository recommendationRepository;
     private final PolicyNumberGenerator policyNumberGenerator;
     private final PaymentProperties paymentProperties;
     private final Clock clock;
@@ -72,8 +73,10 @@ public class PolicyRegistrationService {
         q.problem().ifPresent(reason -> {
             throw new BusinessRuleException(reason);
         });
-        Optional<AiRecommendationItem> recommendation = Optional.ofNullable(request.recommendationItemId())
-                .map(itemId -> recommendationFor(customerId, itemId, q.product()));
+        // Registering from a recommendation: it must be this customer's and for this product. The shared schema
+        // has no "selected" column; the recommendation shows as selected once the customer holds the product.
+        Optional.ofNullable(request.recommendationItemId())
+                .ifPresent(id -> checkRecommendation(customerId, id, q.product()));
 
         CustomerPolicy policy = newPolicy(policyNumber, q);
         List<ScheduledInstallment> schedule = PremiumCalculator.schedule(q.startDate(), q.product().getPremiumFrequency(),
@@ -86,7 +89,6 @@ public class PolicyRegistrationService {
             // Backstop for the UNIQUE(customer_id, product_id) / UNIQUE(policy_number) constraints.
             throw new BusinessRuleException("You already have a policy for " + q.product().getPolicyName() + ".");
         }
-        recommendation.ifPresent(item -> item.setSelectedForRegistration(true));
 
         log.info("Registered policy {} for customer {} (product {}, {} installments)",
                 policyNumber, customerId, q.product().getProductCode(), schedule.size());
@@ -96,7 +98,7 @@ public class PolicyRegistrationService {
                 policy.getStartDate(), policy.getMaturityDate(),
                 policy.getPremiumFrequency(), policy.getPremiumAmount(), policy.getSumInsured(),
                 policy.getTotalPremium(), schedule.size(), schedule.getFirst().dueDate(),
-                policy.getStatus(),
+                PolicyDisplayStatus.ACTIVE,
                 "Policy %s registered successfully.".formatted(policy.getPolicyNumber()));
     }
 
@@ -105,7 +107,7 @@ public class PolicyRegistrationService {
     private Quote quote(long customerId, long productId, LocalDate requestedStart) {
         Customer customer = customerRepository.findById(customerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Customer not found."));
-        InsuranceProduct product = productRepository.findByProductIdAndActiveTrue(productId)
+        InsuranceProduct product = productRepository.findActiveById(productId)
                 .orElseThrow(() -> new ResourceNotFoundException("Insurance product not found or no longer available."));
 
         LocalDate today = LocalDate.now(clock);
@@ -145,14 +147,13 @@ public class PolicyRegistrationService {
         return new Quote(customer, product, startDate, maturityDate, age, installments, totalPremium, problem);
     }
 
-    private AiRecommendationItem recommendationFor(long customerId, long itemId, InsuranceProduct product) {
-        AiRecommendationItem item = recommendationItemRepository
-                .findByRecommendationItemIdAndRequestCustomerCustomerId(itemId, customerId)
+    private void checkRecommendation(long customerId, long recommendationId, InsuranceProduct product) {
+        PolicyRecommendation item = recommendationRepository
+                .findByRecommendationIdAndCustomerCustomerId(recommendationId, customerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Recommendation not found."));
         if (!item.getProduct().getProductId().equals(product.getProductId())) {
             throw new BusinessRuleException("The recommendation does not match the selected product.");
         }
-        return item;
     }
 
     private static CustomerPolicy newPolicy(String policyNumber, Quote q) {
@@ -162,7 +163,7 @@ public class PolicyRegistrationService {
         policy.setCustomer(q.customer());
         policy.setProduct(p);
         // Terms are copied so later catalog changes never alter an existing contract.
-        policy.setTermMonths(p.getTermMonths());
+        policy.setTermYears(p.getTermYears());
         policy.setStartDate(q.startDate());
         policy.setMaturityDate(q.maturityDate());
         policy.setPremiumFrequency(p.getPremiumFrequency());

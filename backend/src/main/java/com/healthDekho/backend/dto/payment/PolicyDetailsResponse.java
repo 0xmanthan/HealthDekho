@@ -1,6 +1,6 @@
 package com.healthDekho.backend.dto.payment;
 
-import com.healthDekho.backend.entity.enums.PolicyStatus;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 import com.healthDekho.backend.entity.enums.PolicyType;
 import com.healthDekho.backend.entity.enums.PremiumFrequency;
 
@@ -25,5 +25,5 @@ public record PolicyDetailsResponse(
         BigDecimal outstandingAmount,
         int installmentsPaid,
         int installmentsTotal,
-        PolicyStatus status) {
+        PolicyDisplayStatus status) {
 }

@@ -1,7 +1,7 @@
 package com.healthDekho.backend.dto.policy;
 
 import com.healthDekho.backend.entity.CustomerPolicy;
-import com.healthDekho.backend.entity.enums.PolicyStatus;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 import com.healthDekho.backend.entity.enums.PolicyType;
 import com.healthDekho.backend.entity.enums.PremiumFrequency;
 
@@ -19,9 +19,9 @@ public record PolicySummaryResponse(
         PremiumFrequency premiumFrequency,
         BigDecimal premiumAmount,
         BigDecimal sumInsured,
-        PolicyStatus status) {
+        PolicyDisplayStatus status) {
 
-    public static PolicySummaryResponse from(CustomerPolicy p) {
+    public static PolicySummaryResponse from(CustomerPolicy p, boolean fullyPaid) {
         return new PolicySummaryResponse(
                 p.getPolicyNumber(),
                 p.getProduct().getPolicyName(),
@@ -32,6 +32,6 @@ public record PolicySummaryResponse(
                 p.getPremiumFrequency(),
                 p.getPremiumAmount(),
                 p.getSumInsured(),
-                p.getStatus());
+                PolicyDisplayStatus.of(p.getStatus(), fullyPaid));
     }
 }

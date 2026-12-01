@@ -13,7 +13,7 @@ It talks only to the Spring Boot API in `../backend`.
    npm run dev
    ```
 
-3. Open http://localhost:5173 and log in with a sample customer such as `aarav.sharma@example.com` and the shared password (dev default `Dekho@Dev2026`, see `healthdekho.auth.shared-password` in `backend/src/main/resources/application-dev.properties`). A staff email from `STAFF_EMAILS` (dev: `staff.desk@example.com`) only sees Policy Search.
+3. Open http://localhost:5173 and log in with a sample customer such as `rahul@gmail.com` and the shared password (dev default `Dekho@Dev2026`, see `healthdekho.auth.shared-password` in `backend/src/main/resources/application-dev.properties`). A staff email from `STAFF_EMAILS` (dev: `staff.desk@example.com`) only sees Policy Search.
 
 In development, Vite forwards every `/api/...` call to the backend (`vite.config.js`), so the browser makes no cross-origin requests. To use another backend address, copy `.env.example` to `.env.local` and set `VITE_BACKEND_URL`.
 

@@ -10,16 +10,16 @@ import java.util.Optional;
 
 public interface InsuranceProductRepository extends JpaRepository<InsuranceProduct, Long> {
 
-    List<InsuranceProduct> findByActiveTrueOrderByPolicyNameAsc();
-
-    Optional<InsuranceProduct> findByProductIdAndActiveTrue(Long productId);
+    /** A product that can still be registered (an empty {@code active} column counts as active). */
+    @Query("select p from InsuranceProduct p where p.productId = :productId and coalesce(p.active, true) = true")
+    Optional<InsuranceProduct> findActiveById(@Param("productId") Long productId);
 
     Optional<InsuranceProduct> findByProductCode(String productCode);
 
     /** FR-1 / FR-2: active products the customer has not registered yet (duplicate-registration rule). */
     @Query("""
             select p from InsuranceProduct p
-            where p.active = true
+            where coalesce(p.active, true) = true
               and not exists (
                   select 1 from CustomerPolicy cp
                   where cp.product = p and cp.customer.customerId = :customerId)

@@ -7,16 +7,16 @@ import com.healthDekho.backend.ai.RecommendationModel.Pick;
 import com.healthDekho.backend.config.AiProperties;
 import com.healthDekho.backend.dto.recommendation.RecommendationRequest;
 import com.healthDekho.backend.dto.recommendation.RecommendationResponse;
-import com.healthDekho.backend.entity.AiRecommendationItem;
-import com.healthDekho.backend.entity.AiRecommendationRequest;
 import com.healthDekho.backend.entity.Customer;
 import com.healthDekho.backend.entity.InsuranceProduct;
+import com.healthDekho.backend.entity.PolicyRecommendation;
 import com.healthDekho.backend.entity.enums.Suitability;
 import com.healthDekho.backend.exception.InvalidRequestException;
 import com.healthDekho.backend.exception.ResourceNotFoundException;
-import com.healthDekho.backend.repository.AiRecommendationRequestRepository;
+import com.healthDekho.backend.repository.CustomerPolicyRepository;
 import com.healthDekho.backend.repository.CustomerRepository;
 import com.healthDekho.backend.repository.InsuranceProductRepository;
+import com.healthDekho.backend.repository.PolicyRecommendationRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -25,6 +25,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -41,10 +43,14 @@ import java.util.stream.Collectors;
 public class RecommendationService {
 
     static final int MAX_REASON_LENGTH = 1000;
+    static final int MAX_GOAL_LENGTH = 500;      // policy_recommendations.customer_goal
+    static final int MAX_MODEL_LENGTH = 100;     // policy_recommendations.ai_model
+    static final int HISTORY_SIZE = 10;
 
     private final CustomerRepository customerRepository;
     private final InsuranceProductRepository productRepository;
-    private final AiRecommendationRequestRepository requestRepository;
+    private final PolicyRecommendationRepository recommendationRepository;
+    private final CustomerPolicyRepository policyRepository;
     private final RecommendationModel model;
     private final AiProperties aiProperties;
     private final Clock clock;
@@ -52,11 +58,13 @@ public class RecommendationService {
     private final TransactionTemplate writeTx;
 
     public RecommendationService(CustomerRepository customerRepository, InsuranceProductRepository productRepository,
-                                 AiRecommendationRequestRepository requestRepository, RecommendationModel model,
+                                 PolicyRecommendationRepository recommendationRepository,
+                                 CustomerPolicyRepository policyRepository, RecommendationModel model,
                                  AiProperties aiProperties, Clock clock, PlatformTransactionManager txManager) {
         this.customerRepository = customerRepository;
         this.productRepository = productRepository;
-        this.requestRepository = requestRepository;
+        this.recommendationRepository = recommendationRepository;
+        this.policyRepository = policyRepository;
         this.model = model;
         this.aiProperties = aiProperties;
         this.clock = clock;
@@ -104,14 +112,27 @@ public class RecommendationService {
                     result.picks().size());
         }
 
-        // 3. Persist request + items (short write transaction).
+        // 3. Persist one row per recommended product (short write transaction).
         return writeTx.execute(status -> persist(customerId, request, ctx.age(), result.modelName(), picks));
     }
 
+    /** The customer's 10 most recent requests, newest first: rows sharing a created_at form one request. */
     @Transactional(readOnly = true)
     public List<RecommendationResponse> history(long customerId) {
-        return requestRepository.findTop10ByCustomerCustomerIdOrderByRequestedAtDesc(customerId).stream()
-                .map(RecommendationService::toResponse)
+        List<List<PolicyRecommendation>> requests = new ArrayList<>();
+        for (PolicyRecommendation row : recommendationRepository.findByCustomerNewestFirst(customerId)) {
+            List<PolicyRecommendation> last = requests.isEmpty() ? null : requests.getLast();
+            if (last != null && row.getCreatedAt() != null && row.getCreatedAt().equals(last.getFirst().getCreatedAt())) {
+                last.add(row);
+            } else if (requests.size() < HISTORY_SIZE) {
+                requests.add(new ArrayList<>(List.of(row)));
+            } else {
+                break;
+            }
+        }
+        Set<Long> held = heldProductIds(customerId);
+        return requests.stream()
+                .map(rows -> toResponse(rows.getFirst().getCustomerAge(), rows.getFirst().getCreatedAt(), rows, held))
                 .toList();
     }
 
@@ -167,49 +188,77 @@ public class RecommendationService {
 
     private RecommendationResponse persist(long customerId, RecommendationRequest request, int age, String modelName,
                                            List<ValidPick> picks) {
-        AiRecommendationRequest entity = new AiRecommendationRequest();
-        entity.setCustomer(customerRepository.getReferenceById(customerId));
-        entity.setInsuranceGoals(blankToNull(request.insuranceGoals()));
-        entity.setPreferredTermMonths(request.preferredTermMonths());
-        entity.setPreferredPolicyType(request.preferredPolicyType());
-        entity.setCalculatedAge(age);
-        entity.setModelName(modelName);
-        entity.setModelVersion(aiProperties.modelVersion());
-        entity.setPromptVersion(aiProperties.promptVersion());
+        Customer customer = customerRepository.getReferenceById(customerId);
+        // One timestamp for all rows of this request, so history can group them again.
+        LocalDateTime requestedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
+        String goal = goalText(request);
 
+        List<PolicyRecommendation> rows = new ArrayList<>();
         for (ValidPick pick : picks) {
             // Product must still exist and be active at the moment the recommendation is stored.
-            productRepository.findByProductIdAndActiveTrue(pick.product().getProductId()).ifPresent(product -> {
-                AiRecommendationItem item = new AiRecommendationItem();
-                item.setProduct(product);
-                item.setRankOrder(pick.rank());
-                item.setSuitability(pick.suitability());
-                item.setRecommendationReason(pick.reason());
-                entity.addItem(item);
+            productRepository.findActiveById(pick.product().getProductId()).ifPresent(product -> {
+                PolicyRecommendation row = new PolicyRecommendation();
+                row.setCustomer(customer);
+                row.setProduct(product);
+                row.setCustomerGoal(goal);
+                row.setCustomerAge(age);
+                row.setRecommendationReason(pick.reason());
+                row.setSuitabilityDescription(pick.suitability().name());
+                row.setAiModel(cut(modelName, MAX_MODEL_LENGTH));
+                row.setCreatedAt(requestedAt);
+                rows.add(row);
             });
         }
-        requestRepository.saveAndFlush(entity);
-        return toResponse(entity);
+        // Saved in rank order: the generated ids keep that order.
+        recommendationRepository.saveAllAndFlush(rows);
+        return toResponse(age, requestedAt, rows, heldProductIds(customerId));
     }
 
-    private static RecommendationResponse toResponse(AiRecommendationRequest r) {
-        List<RecommendationResponse.Item> items = r.getItems().stream()
-                .map(i -> {
-                    InsuranceProduct p = i.getProduct();
-                    return new RecommendationResponse.Item(
-                            i.getRecommendationItemId(), i.getRankOrder(), p.getProductId(), p.getProductCode(),
-                            p.getPolicyName(), p.getPolicyType(), p.getTermMonths(), p.getSumInsured(),
-                            p.getPremiumFrequency(), p.getPremiumAmount(), i.getRecommendationReason(),
-                            i.getSuitability(), i.isSelectedForRegistration());
-                })
-                .toList();
-        return new RecommendationResponse(r.getRecommendationRequestId(), r.getCalculatedAge(), r.getRequestedAt(),
+    private RecommendationResponse toResponse(int age, LocalDateTime requestedAt, List<PolicyRecommendation> rows,
+                                              Set<Long> heldProductIds) {
+        List<RecommendationResponse.Item> items = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            PolicyRecommendation r = rows.get(i);
+            InsuranceProduct p = r.getProduct();
+            items.add(new RecommendationResponse.Item(
+                    r.getRecommendationId(), i + 1, p.getProductId(), p.getProductCode(),
+                    p.getPolicyName(), p.getPolicyType(), p.getTermMonths(), p.getSumInsured(),
+                    p.getPremiumFrequency(), p.getPremiumAmount(), r.getRecommendationReason(),
+                    parseSuitability(r.getSuitabilityDescription()).orElse(null),
+                    heldProductIds.contains(p.getProductId())));
+        }
+        return new RecommendationResponse(
+                rows.isEmpty() ? null : rows.getFirst().getRecommendationId(), age,
+                requestedAt == null ? null : requestedAt.atZone(clock.getZone()).toOffsetDateTime(),
                 items, items.isEmpty() ? "No product in our catalogue is a good fit for the details you gave." : null);
+    }
+
+    /** Products the customer already holds: a recommendation for one of them shows as selected. */
+    private Set<Long> heldProductIds(long customerId) {
+        return policyRepository.findByCustomerIdWithProduct(customerId).stream()
+                .map(cp -> cp.getProduct().getProductId())
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * customer_goal holds the customer's words plus their stated preferences, since the shared table
+     * has no columns for preferred type or term.
+     */
+    static String goalText(RecommendationRequest request) {
+        List<String> parts = new ArrayList<>();
+        Optional.ofNullable(blankToNull(request.insuranceGoals())).ifPresent(parts::add);
+        Optional.ofNullable(request.preferredPolicyType()).ifPresent(t -> parts.add("Preferred type: " + t));
+        Optional.ofNullable(request.preferredTermMonths()).ifPresent(m -> parts.add("Preferred term: " + m + " months"));
+        return parts.isEmpty() ? null : cut(String.join("; ", parts), MAX_GOAL_LENGTH);
     }
 
     private static Candidate toCandidate(InsuranceProduct p) {
         return new Candidate(p.getProductCode(), p.getPolicyName(), p.getPolicyType(), p.getTermMonths(),
                 p.getPremiumFrequency(), p.getPremiumAmount(), p.getSumInsured());
+    }
+
+    private static String cut(String text, int max) {
+        return text == null || text.length() <= max ? text : text.substring(0, max);
     }
 
     private static String truncate(String reason) {

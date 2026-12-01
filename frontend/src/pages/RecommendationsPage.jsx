@@ -7,7 +7,8 @@ import { RecommendArt } from '../components/illustrations.jsx';
 import { formatDateTime, formatEnum, formatMoney, formatTerm, todayIso } from '../utils/format.js';
 
 const TERM_OPTIONS = [1, 5, 10, 15, 20, 25, 30];
-const POLICY_TYPES = ['TERM', 'HEALTH', 'SAVINGS', 'LIFE'];
+// Policy types in the shared product catalog.
+const POLICY_TYPES = ['LIFE', 'HEALTH', 'MOTOR'];
 const MAX_GOALS = 500;
 
 function RecommendationTable({ items }) {

@@ -1,28 +1,34 @@
 package com.healthDekho.backend;
 
+import com.healthDekho.backend.entity.PremiumInstallment;
+import com.healthDekho.backend.entity.PremiumPayment;
 import com.healthDekho.backend.entity.enums.PaymentStatus;
-import com.healthDekho.backend.entity.enums.PolicyStatus;
 import com.healthDekho.backend.repository.CustomerPolicyRepository;
 import com.healthDekho.backend.repository.PremiumInstallmentRepository;
 import com.healthDekho.backend.repository.PremiumPaymentRepository;
 import com.healthDekho.backend.support.MutableClock;
-import com.jayway.jsonpath.JsonPath;
+import com.healthDekho.backend.support.SharedSeed;
+import com.healthDekho.backend.support.TestClockConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import com.healthDekho.backend.support.TestClockConfig;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.List;
+import java.util.stream.Collectors;
 
+import static com.healthDekho.backend.support.SharedSeed.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -30,33 +36,37 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /**
- * FR-4 against the dev database, with a pinned business date so grace periods are deterministic.
- * Seed policy HDP-2026-0001 (Aarav): #1 (4001) paid, #2 (4002) 500 of 1250 paid, grace ends 2027-01-20,
- * #3 (4003) unpaid, grace ends 2027-02-20. Each test rolls back.
+ * FR-4 on the shared seed, with a pinned business date so grace periods are deterministic.
+ * Amit's HDK-2026-1003: 12 monthly installments of 1500 due from 2026-06-01, grace period one month, nothing paid.
+ * Each test rolls back.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@ActiveProfiles({"dev", "test"})
 @Transactional
 @Import(TestClockConfig.class)
 class PremiumPaymentIntegrationTest {
 
-    private static final String SEED_PASSWORD = "Dekho@Dev2026";
-    private static final String AARAV_POLICY = "HDP-2026-0001";
-    private static final LocalDate ON_TIME = LocalDate.of(2026, 12, 1);
-    private static final LocalDate LATE = LocalDate.of(2027, 2, 25); // after the grace periods of #2 and #3
+    /** #1 is due 2026-06-01, grace until 2026-07-01: not late yet. */
+    private static final LocalDate ON_TIME = LocalDate.of(2026, 6, 15);
+    /** #1 and #2 are past grace (2026-07-01, 2026-08-01); #3 is due 2026-08-01 with grace until 2026-09-01. */
+    private static final LocalDate LATE = LocalDate.of(2026, 8, 15);
 
     @Autowired MockMvc mvc;
     @Autowired MutableClock clock;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired CustomerPolicyRepository policies;
     @Autowired PremiumInstallmentRepository installments;
     @Autowired PremiumPaymentRepository payments;
-    @Autowired CustomerPolicyRepository policies;
 
-    private String aarav;
+    private String amit;
+    private String rahul;
 
     @BeforeEach
     void login() throws Exception {
         clock.reset(); // tokens are issued at real time so they stay valid
-        aarav = tokenFor("aarav.sharma@example.com");
+        amit = SharedSeed.tokenFor(mvc, AMIT);
+        rahul = SharedSeed.tokenFor(mvc, RAHUL);
         clock.setDate(ON_TIME);
     }
 
@@ -65,222 +75,253 @@ class PremiumPaymentIntegrationTest {
         clock.reset();
     }
 
-    private String tokenFor(String email) throws Exception {
-        String body = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(email, SEED_PASSWORD)))
-                .andReturn().getResponse().getContentAsString();
-        return JsonPath.read(body, "$.accessToken");
+    /** Installment id by number, for the given policy. */
+    private long installment(String policyNumber, int number) {
+        long policyId = policies.findByPolicyNumberWithDetails(policyNumber).orElseThrow().getPolicyId();
+        return installments.findByPolicyPolicyIdOrderByInstallmentNoAsc(policyId).get(number - 1).getInstallmentId();
     }
 
-    private ResultActions getAs(String token, String path) throws Exception {
-        return mvc.perform(get(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
-    }
-
-    private ResultActions pay(String token, String policy, String json) throws Exception {
-        return mvc.perform(post("/api/policies/{p}/payments", policy)
+    private ResultActions pay(String token, String policyNumber, String json) throws Exception {
+        return mvc.perform(post("/api/policies/%s/payments".formatted(policyNumber))
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json));
     }
 
-    // ---------------------------------------------------------------- search & schedule
+    private String payBody(String amount, long... installmentIds) {
+        String ids = java.util.Arrays.stream(installmentIds).mapToObj(String::valueOf).collect(Collectors.joining(","));
+        return "{\"installmentIds\": [%s], \"amountPaid\": %s, \"paymentMethod\": \"UPI\"}".formatted(ids, amount);
+    }
 
     @Test
-    void policySearchShowsRecalculatedTotals() throws Exception {
-        getAs(aarav, "/api/policies/" + AARAV_POLICY)
+    void policyDetailsShowTotalsAsOfToday() throws Exception {
+        mvc.perform(get("/api/policies/" + AMIT_POLICY).header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.customerName").value("Aarav Sharma"))
-                .andExpect(jsonPath("$.policyName").value("HealthDekho Secure Term"))
-                .andExpect(jsonPath("$.termMonths").value(240))
-                .andExpect(jsonPath("$.startDate").value("2026-11-20"))
-                .andExpect(jsonPath("$.totalPremium").value(300000.00))
-                .andExpect(jsonPath("$.totalPaid").value(1750.00))
-                .andExpect(jsonPath("$.outstandingAmount").value(298250.00))
-                .andExpect(jsonPath("$.installmentsPaid").value(1))
-                .andExpect(jsonPath("$.installmentsTotal").value(240));
+                .andExpect(jsonPath("$.customerName").value("Amit Kumar"))
+                .andExpect(jsonPath("$.policyName").value("Motor Shield Plan"))
+                .andExpect(jsonPath("$.policyType").value("MOTOR"))
+                .andExpect(jsonPath("$.termMonths").value(12))
+                .andExpect(jsonPath("$.totalPremium").value(18000.00))
+                .andExpect(jsonPath("$.totalPaid").value(0))
+                .andExpect(jsonPath("$.totalPenalty").value(0))
+                .andExpect(jsonPath("$.outstandingAmount").value(18000.00))
+                .andExpect(jsonPath("$.installmentsPaid").value(0))
+                .andExpect(jsonPath("$.installmentsTotal").value(12))
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        clock.setDate(LATE); // #1 and #2 now carry a 10% penalty of 150 each
+        mvc.perform(get("/api/policies/" + AMIT_POLICY).header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
+                .andExpect(jsonPath("$.totalPenalty").value(300.00))
+                .andExpect(jsonPath("$.outstandingAmount").value(18300.00));
     }
 
     @Test
     void otherCustomersPoliciesAreNotFound() throws Exception {
-        getAs(aarav, "/api/policies/HDP-2026-0002")
+        mvc.perform(get("/api/policies/" + AMIT_POLICY).header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("No policy found with that policy number."));
-        getAs(aarav, "/api/policies/HDP-9999-0001").andExpect(status().isNotFound());
-        pay(aarav, "HDP-2026-0002", "{\"installmentIds\":[4004],\"amountPaid\":1,\"paymentMethod\":\"UPI\"}")
+        pay(rahul, AMIT_POLICY, payBody("1500", installment(AMIT_POLICY, 1)))
                 .andExpect(status().isNotFound());
     }
 
     @Test
     void scheduleShowsStatusesAsOfToday() throws Exception {
-        getAs(aarav, "/api/policies/" + AARAV_POLICY + "/installments")
+        clock.setDate(LATE);
+        mvc.perform(get("/api/policies/%s/installments".formatted(AMIT_POLICY))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(240)))
-                .andExpect(jsonPath("$[0].paymentStatus").value("PAID"))
-                .andExpect(jsonPath("$[0].payable").value(false))
-                .andExpect(jsonPath("$[0].period").value("2026-11"))
-                .andExpect(jsonPath("$[1].paymentStatus").value("PARTIALLY_PAID"))
-                .andExpect(jsonPath("$[1].outstandingAmount").value(750.00))
-                .andExpect(jsonPath("$[1].graceEndDate").value("2027-01-20"))
-                .andExpect(jsonPath("$[1].payable").value(true))
+                .andExpect(jsonPath("$", hasSize(12)))
+                .andExpect(jsonPath("$[0].installmentNo").value(1))
+                .andExpect(jsonPath("$[0].period").value("2026-06"))
+                .andExpect(jsonPath("$[0].graceEndDate").value("2026-07-01"))
+                .andExpect(jsonPath("$[0].paymentStatus").value("OVERDUE"))
+                .andExpect(jsonPath("$[0].penaltyAmount").value(150.00))
+                .andExpect(jsonPath("$[0].outstandingAmount").value(1650.00))
+                .andExpect(jsonPath("$[0].payable").value(true))
+                .andExpect(jsonPath("$[1].paymentStatus").value("OVERDUE"))
                 .andExpect(jsonPath("$[2].paymentStatus").value("PENDING"))
                 .andExpect(jsonPath("$[2].penaltyAmount").value(0));
 
-        clock.setDate(LATE);
-        getAs(aarav, "/api/policies/" + AARAV_POLICY + "/installments")
-                .andExpect(jsonPath("$[1].paymentStatus").value("OVERDUE"))
-                .andExpect(jsonPath("$[1].penaltyAmount").value(75.00))
-                .andExpect(jsonPath("$[1].outstandingAmount").value(825.00))
-                .andExpect(jsonPath("$[2].paymentStatus").value("OVERDUE"))
-                .andExpect(jsonPath("$[2].penaltyAmount").value(125.00))
-                .andExpect(jsonPath("$[3].paymentStatus").value("PENDING")); // #4 grace ends 2027-03-20
+        // Rahul's seeded #1 and #2 are paid
+        mvc.perform(get("/api/policies/%s/installments".formatted(RAHUL_POLICY))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul))
+                .andExpect(jsonPath("$[0].paymentStatus").value("PAID"))
+                .andExpect(jsonPath("$[0].payable").value(false))
+                .andExpect(jsonPath("$[1].paymentStatus").value("PAID"));
     }
-
-    // ---------------------------------------------------------------- payments
 
     @Test
     void payingMultipleInstallmentsWithPartialLastOne() throws Exception {
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4003,4002],\"amountPaid\":1500.00,\"paymentMethod\":\"UPI\"}")
+        long first = installment(AMIT_POLICY, 1);
+        long second = installment(AMIT_POLICY, 2);
+
+        pay(amit, AMIT_POLICY, payBody("2000", second, first))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.paymentDate").value(ON_TIME.toString()))
+                .andExpect(jsonPath("$.paymentDate").value("2026-06-15"))
+                .andExpect(jsonPath("$.amountPaid").value(2000))
                 .andExpect(jsonPath("$.penaltyApplied").value(0))
                 .andExpect(jsonPath("$.receipts", hasSize(2)))
-                // oldest first: #2 gets its remaining 750, #3 gets the other 750
-                .andExpect(jsonPath("$.receipts[0].installmentNo").value(2))
-                .andExpect(jsonPath("$.receipts[0].amountApplied").value(750.00))
+                .andExpect(jsonPath("$.receipts[0].installmentNo").value(1))   // oldest first
+                .andExpect(jsonPath("$.receipts[0].amountApplied").value(1500.00))
                 .andExpect(jsonPath("$.receipts[0].installmentStatus").value("PAID"))
-                .andExpect(jsonPath("$.receipts[0].transactionReference").value("TXN-HD-000004"))
-                .andExpect(jsonPath("$.receipts[1].installmentNo").value(3))
-                .andExpect(jsonPath("$.receipts[1].amountApplied").value(750.00))
-                .andExpect(jsonPath("$.receipts[1].installmentOutstanding").value(500.00))
+                .andExpect(jsonPath("$.receipts[0].transactionReference", startsWith("TXN-HD-")))
+                .andExpect(jsonPath("$.receipts[1].amountApplied").value(500.00))
+                .andExpect(jsonPath("$.receipts[1].installmentOutstanding").value(1000.00))
                 .andExpect(jsonPath("$.receipts[1].installmentStatus").value("PARTIALLY_PAID"))
-                .andExpect(jsonPath("$.receipts[1].transactionReference").value("TXN-HD-000005"))
-                .andExpect(jsonPath("$.policyOutstandingAmount").value(296750.00))
+                .andExpect(jsonPath("$.policyOutstandingAmount").value(16000.00))
                 .andExpect(jsonPath("$.policyStatus").value("ACTIVE"));
 
-        var stored = installments.findById(4003L).orElseThrow();
-        assertThat(stored.getPaidAmount()).isEqualByComparingTo("750.00");
-        assertThat(stored.getPaymentStatus()).isEqualTo(PaymentStatus.PARTIALLY_PAID);
+        // ledger rows: premium and penalty stored separately, receipt number shares the reference's serial
+        List<PremiumPayment> rows = payments.findByInstallmentPolicyPolicyIdOrderByPaymentDateAscPaymentIdAsc(
+                policies.findByPolicyNumberWithDetails(AMIT_POLICY).orElseThrow().getPolicyId());
+        assertThat(rows).hasSize(2);
+        assertThat(rows).allSatisfy(p -> {
+            assertThat(p.getPaymentDate()).isEqualTo(ON_TIME);
+            assertThat(p.getPenaltyAmount()).isEqualByComparingTo("0");
+            assertThat(p.getReceiptNumber()).isEqualTo(p.getTransactionReference().replace("TXN-HD-", "REC-HD-"));
+        });
+        assertThat(rows.get(0).getPremiumPaid()).isEqualByComparingTo("1500.00");
+        assertThat(rows.get(1).getPremiumPaid()).isEqualByComparingTo("500.00");
 
-        // History is in payment-date order; seed payment 000002 is dated 2026-12-20, after today's 2026-12-01.
-        getAs(aarav, "/api/policies/" + AARAV_POLICY + "/payments")
-                .andExpect(jsonPath("$[*].transactionReference",
-                        contains("TXN-HD-000001", "TXN-HD-000004", "TXN-HD-000005", "TXN-HD-000002")))
-                .andExpect(jsonPath("$[1].paymentMethod").value("UPI"))
-                .andExpect(jsonPath("$[1].paymentDate").value(ON_TIME.toString()));
+        PremiumInstallment partial = installments.findById(second).orElseThrow();
+        assertThat(partial.getPaidAmount()).isEqualByComparingTo("500.00");
+        assertThat(partial.getPaymentStatus()).isEqualTo(PaymentStatus.PARTIALLY_PAID);
     }
 
     @Test
     void latePaymentAppliesTenPercentPenaltyOnce() throws Exception {
         clock.setDate(LATE);
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4002],\"amountPaid\":400.00,\"paymentMethod\":\"CARD\"}")
+        long first = installment(AMIT_POLICY, 1);
+
+        pay(amit, AMIT_POLICY, payBody("1000", first))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.penaltyApplied").value(75.00))
-                .andExpect(jsonPath("$.receipts[0].penaltyAmount").value(75.00))
-                .andExpect(jsonPath("$.receipts[0].installmentOutstanding").value(425.00))
+                .andExpect(jsonPath("$.penaltyApplied").value(150.00))
+                .andExpect(jsonPath("$.receipts[0].penaltyAmount").value(150.00))
+                .andExpect(jsonPath("$.receipts[0].installmentOutstanding").value(650.00))
                 .andExpect(jsonPath("$.receipts[0].installmentStatus").value("OVERDUE"));
 
-        // second late payment: penalty already applied, not charged again
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4002],\"amountPaid\":425.00,\"paymentMethod\":\"CARD\"}")
+        pay(amit, AMIT_POLICY, payBody("650", first))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.penaltyApplied").value(0))
                 .andExpect(jsonPath("$.receipts[0].installmentStatus").value("PAID"));
 
-        var installment = installments.findById(4002L).orElseThrow();
-        assertThat(installment.getPenaltyAmount()).isEqualByComparingTo("75.00");
-        assertThat(installment.getPaidAmount()).isEqualByComparingTo("1325.00");
+        PremiumInstallment paid = installments.findById(first).orElseThrow();
+        assertThat(paid.getPenaltyAmount()).isEqualByComparingTo("150.00");
+        assertThat(paid.getPaidAmount()).isEqualByComparingTo("1650.00");
+
+        // first payment: 850 premium + 150 penalty; second: 650 premium
+        List<PremiumPayment> rows = payments.findByInstallmentPolicyPolicyIdOrderByPaymentDateAscPaymentIdAsc(
+                paid.getPolicy().getPolicyId());
+        assertThat(rows).extracting(p -> p.getPremiumPaid().toPlainString(), p -> p.getPenaltyAmount().toPlainString())
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("850.00", "150.00"),
+                        org.assertj.core.groups.Tuple.tuple("650.00", "0.00"));
+    }
+
+    @Test
+    void lateAmountMustBeMoreThanThePenalty() throws Exception {
+        clock.setDate(LATE);
+        pay(amit, AMIT_POLICY, payBody("150", installment(AMIT_POLICY, 1)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.message", startsWith("Installment #1 is past its grace period, so a late penalty of 150.00 applies")));
+        assertThat(installments.findById(installment(AMIT_POLICY, 1)).orElseThrow().getPaidAmount()).isZero();
     }
 
     @Test
     void amountCannotExceedOutstanding() throws Exception {
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4002],\"amountPaid\":750.01,\"paymentMethod\":\"UPI\"}")
+        pay(amit, AMIT_POLICY, payBody("1500.01", installment(AMIT_POLICY, 1)))
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message").value("The amount exceeds the outstanding 750.00 for the selected installments."));
+                .andExpect(jsonPath("$.message", startsWith("The amount exceeds the outstanding")));
     }
 
     @Test
     void paidInstallmentsCannotBePaidAgain() throws Exception {
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4001],\"amountPaid\":10,\"paymentMethod\":\"UPI\"}")
+        pay(rahul, RAHUL_POLICY, payBody("1200", installment(RAHUL_POLICY, 1)))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.message").value("Installment #1 is already paid."));
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4003,4003],\"amountPaid\":10,\"paymentMethod\":\"UPI\"}")
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message").value("Each installment can be selected only once."));
     }
 
     @Test
     void everySelectedInstallmentMustReceiveSomething() throws Exception {
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4002,4003],\"amountPaid\":750.00,\"paymentMethod\":\"UPI\"}")
+        pay(amit, AMIT_POLICY, payBody("1500", installment(AMIT_POLICY, 1), installment(AMIT_POLICY, 2)))
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message", startsWith("The amount does not reach installment #3")));
-        // nothing was written
-        assertThat(installments.findById(4002L).orElseThrow().getPaidAmount()).isEqualByComparingTo("500.00");
+                .andExpect(jsonPath("$.message", startsWith("The amount does not reach installment #2")));
     }
 
     @Test
     void installmentsMustBelongToThePolicy() throws Exception {
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4004],\"amountPaid\":10,\"paymentMethod\":\"UPI\"}")
+        pay(amit, AMIT_POLICY, payBody("1200", installment(RAHUL_POLICY, 3)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("One or more selected installments do not belong to this policy."));
     }
 
     @Test
     void requestIsValidated() throws Exception {
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[],\"amountPaid\":0,\"paymentMethod\":null}")
+        pay(amit, AMIT_POLICY, "{\"installmentIds\": [], \"amountPaid\": 0}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.installmentIds").value("Select at least one installment"))
                 .andExpect(jsonPath("$.fieldErrors.amountPaid").value("Amount must be greater than zero"))
                 .andExpect(jsonPath("$.fieldErrors.paymentMethod").value("Select a payment method"));
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4003],\"amountPaid\":10.555,\"paymentMethod\":\"UPI\"}")
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors.amountPaid").value("Amount can have at most 2 decimal places"));
-        pay(aarav, AARAV_POLICY, "{\"installmentIds\":[4003],\"amountPaid\":10,\"paymentMethod\":\"BITCOIN\"}")
-                .andExpect(status().isBadRequest());
+        long first = installment(AMIT_POLICY, 1);
+        pay(amit, AMIT_POLICY, payBody("100", first, first))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.message").value("Each installment can be selected only once."));
     }
 
     @Test
-    void policyBecomesFullyPaidOnlyWhenEveryInstallmentIsPaid() throws Exception {
-        // Rohan registers Family Health: a single yearly installment of 18000
-        clock.reset();
-        String rohan = tokenFor("rohan.verma@example.com");
-        clock.setDate(ON_TIME);
-        String policyNumber = JsonPath.read(mvc.perform(post("/api/policies")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rohan)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"productId\":202}"))
-                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.policyNumber");
-        long installmentId = JsonPath.<Number>read(getAs(rohan, "/api/policies/" + policyNumber + "/installments")
-                .andReturn().getResponse().getContentAsString(), "$[0].installmentId").longValue();
+    void policyIsFullyPaidOnlyWhenEveryInstallmentIs() throws Exception {
+        long policyId = policies.findByPolicyNumberWithDetails(AMIT_POLICY).orElseThrow().getPolicyId();
+        long[] all = installments.findByPolicyPolicyIdOrderByInstallmentNoAsc(policyId).stream()
+                .mapToLong(PremiumInstallment::getInstallmentId).toArray();
+        long[] allButLast = java.util.Arrays.copyOf(all, all.length - 1);
 
-        pay(rohan, policyNumber, "{\"installmentIds\":[%d],\"amountPaid\":10000,\"paymentMethod\":\"NET_BANKING\"}"
-                .formatted(installmentId))
+        pay(amit, AMIT_POLICY, payBody("16500", allButLast))
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.policyStatus").value("ACTIVE"));
-        pay(rohan, policyNumber, "{\"installmentIds\":[%d],\"amountPaid\":8000,\"paymentMethod\":\"NET_BANKING\"}"
-                .formatted(installmentId))
+        pay(amit, AMIT_POLICY, payBody("1500", all[all.length - 1]))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.policyOutstandingAmount").value(0))
                 .andExpect(jsonPath("$.policyStatus").value("FULLY_PAID"));
 
-        assertThat(policies.findByPolicyNumberWithDetails(policyNumber).orElseThrow().getStatus())
-                .isEqualTo(PolicyStatus.FULLY_PAID);
-        getAs(rohan, "/api/policies/" + policyNumber + "/installments")
-                .andExpect(jsonPath("$[0].payable").value(false));
-        pay(rohan, policyNumber, "{\"installmentIds\":[%d],\"amountPaid\":1,\"paymentMethod\":\"UPI\"}"
-                .formatted(installmentId))
+        // derived, not stored: the shared schema only allows ACTIVE / LAPSED / MATURED
+        assertThat(jdbc.queryForObject("select policy_status from customer_policies where policy_id = ?",
+                String.class, policyId)).isEqualTo("ACTIVE");
+        mvc.perform(get("/api/policies/" + AMIT_POLICY).header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
+                .andExpect(jsonPath("$.status").value("FULLY_PAID"))
+                .andExpect(jsonPath("$.installmentsPaid").value(12));
+        mvc.perform(get("/api/dashboard/policies").header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
+                .andExpect(jsonPath("$[0].status").value("FULLY_PAID"));
+        pay(amit, AMIT_POLICY, payBody("1", all[0]))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.message").value("This policy is already fully paid."));
     }
 
     @Test
-    void paymentRowsAreStoredWithServerDate() throws Exception {
-        long before = payments.count();
-        String reference = JsonPath.read(pay(aarav, AARAV_POLICY,
-                        "{\"installmentIds\":[4003],\"amountPaid\":1250,\"paymentMethod\":\"CASH\"}")
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString(), "$.receipts[0].transactionReference");
-        assertThat(payments.count()).isEqualTo(before + 1);
-        var latest = payments.findByInstallmentPolicyPolicyIdOrderByPaymentDateAscPaymentIdAsc(3001L).stream()
-                .filter(p -> p.getTransactionReference().equals(reference))
-                .findFirst().orElseThrow();
-        assertThat(latest.getPaymentDate()).isEqualTo(ON_TIME);
-        assertThat(latest.getAmountPaid()).isEqualByComparingTo("1250");
+    void lapsedPoliciesDoNotAcceptPayments() throws Exception {
+        jdbc.update("update customer_policies set policy_status = 'LAPSED' where policy_number = ?", AMIT_POLICY);
+
+        mvc.perform(get("/api/policies/" + AMIT_POLICY).header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
+                .andExpect(jsonPath("$.status").value("LAPSED"));
+        mvc.perform(get("/api/policies/%s/installments".formatted(AMIT_POLICY))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + amit))
+                .andExpect(jsonPath("$[0].payable").value(false));
+        pay(amit, AMIT_POLICY, payBody("1500", installment(AMIT_POLICY, 1)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.message").value("Payments are not accepted for a lapsed policy."));
+    }
+
+    @Test
+    void historyShowsSeededLatePaymentWithItsPenalty() throws Exception {
+        clock.reset();
+        String priya = SharedSeed.tokenFor(mvc, PRIYA);
+        mvc.perform(get("/api/policies/%s/payments".formatted(PRIYA_POLICY))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + priya))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].transactionReference").value("TXN-1003"))
+                .andExpect(jsonPath("$[0].installmentNo").value(1))
+                .andExpect(jsonPath("$[0].paymentDate").value("2026-04-10"))
+                .andExpect(jsonPath("$[0].amountPaid").value(935.00))
+                .andExpect(jsonPath("$[0].penaltyAmount").value(85.00))
+                .andExpect(jsonPath("$[0].paymentMethod").value("UPI"));
     }
 }

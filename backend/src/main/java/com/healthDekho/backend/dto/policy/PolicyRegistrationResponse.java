@@ -1,6 +1,6 @@
 package com.healthDekho.backend.dto.policy;
 
-import com.healthDekho.backend.entity.enums.PolicyStatus;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 import com.healthDekho.backend.entity.enums.PremiumFrequency;
 
 import java.math.BigDecimal;
@@ -18,6 +18,6 @@ public record PolicyRegistrationResponse(
         BigDecimal totalPremium,
         int numberOfInstallments,
         LocalDate firstDueDate,
-        PolicyStatus status,
+        PolicyDisplayStatus status,
         String message) {
 }

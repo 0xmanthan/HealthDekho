@@ -36,7 +36,7 @@ public class PolicyNumberGenerator {
         String prefix = "%s-%d-".formatted(properties.numberPrefix(), LocalDate.now(clock).getYear());
         Integer lastSerial = jdbc.queryForObject("""
                 select max(cast(substring(policy_number from ?) as integer))
-                from customer_policy
+                from customer_policies
                 where policy_number like ? and substring(policy_number from ?) ~ '^[0-9]+$'
                 """, Integer.class, prefix.length() + 1, prefix + "%", prefix.length() + 1);
 

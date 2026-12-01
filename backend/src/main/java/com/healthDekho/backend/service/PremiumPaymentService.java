@@ -7,12 +7,14 @@ import com.healthDekho.backend.entity.CustomerPolicy;
 import com.healthDekho.backend.entity.PremiumInstallment;
 import com.healthDekho.backend.entity.PremiumPayment;
 import com.healthDekho.backend.entity.enums.PaymentStatus;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 import com.healthDekho.backend.entity.enums.PolicyStatus;
 import com.healthDekho.backend.exception.BusinessRuleException;
 import com.healthDekho.backend.exception.ResourceNotFoundException;
 import com.healthDekho.backend.repository.CustomerPolicyRepository;
 import com.healthDekho.backend.repository.PremiumInstallmentRepository;
 import com.healthDekho.backend.repository.PremiumPaymentRepository;
+import com.healthDekho.backend.service.PaymentReferenceGenerator.PaymentReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -65,7 +67,7 @@ public class PremiumPaymentService {
                 policy.getTermMonths(), policy.getStartDate(), policy.getMaturityDate(),
                 policy.getPremiumFrequency(), policy.getPremiumAmount(), policy.getSumInsured(),
                 policy.getTotalPremium(), totalPaid, totalPenalty, outstanding,
-                paid, views.size(), policy.getStatus());
+                paid, views.size(), PolicyDisplayStatus.of(policy.getStatus(), outstanding.signum() == 0));
     }
 
     @Transactional(readOnly = true)
@@ -107,9 +109,11 @@ public class PremiumPaymentService {
                 .orElseThrow(PremiumPaymentService::policyNotFound);
         switch (policy.getStatus()) {
             case ACTIVE -> { }
-            case FULLY_PAID -> throw new BusinessRuleException("This policy is already fully paid.");
-            case MATURED, CANCELLED -> throw new BusinessRuleException(
+            case LAPSED, MATURED -> throw new BusinessRuleException(
                     "Payments are not accepted for a %s policy.".formatted(policy.getStatus().name().toLowerCase()));
+        }
+        if (installmentRepository.isFullyPaid(policy.getPolicyId())) {
+            throw new BusinessRuleException("This policy is already fully paid.");
         }
 
         List<PremiumInstallment> selected = installmentRepository
@@ -149,9 +153,17 @@ public class PremiumPaymentService {
             throw new BusinessRuleException("The amount does not reach installment #%d. Deselect it or increase the amount."
                     .formatted(a.installment().getInstallmentNo()));
         });
+        // The ledger stores premium and penalty separately and the premium part must be positive,
+        // so a payment that triggers a late penalty has to cover more than that penalty.
+        plan.stream().filter(a -> a.newPenalty().signum() > 0 && a.applied().compareTo(a.newPenalty()) <= 0)
+                .findFirst().ifPresent(a -> {
+                    throw new BusinessRuleException(
+                            "Installment #%d is past its grace period, so a late penalty of %s applies. Pay more than the penalty for it, or deselect it."
+                                    .formatted(a.installment().getInstallmentNo(), a.newPenalty()));
+                });
 
         // 2. Apply the plan: update installments and write one immutable payment row per installment.
-        List<String> references = referenceGenerator.lockAndReserve(plan.size());
+        List<PaymentReference> references = referenceGenerator.lockAndReserve(plan.size());
         List<PremiumPayment> payments = new ArrayList<>();
         List<Receipt> receipts = new ArrayList<>();
         for (int n = 0; n < plan.size(); n++) {
@@ -162,24 +174,21 @@ public class PremiumPaymentService {
             i.setPaymentStatus(PaymentCalculator.statusAsOf(
                     i.getScheduledAmount().add(a.penalty()), i.getPaidAmount(), i.getGraceEndDate(), today));
 
+            PaymentReference reference = references.get(n);
             PremiumPayment payment = new PremiumPayment();
             payment.setInstallment(i);
-            payment.setTransactionReference(references.get(n));
+            payment.setTransactionReference(reference.transactionReference());
+            payment.setReceiptNumber(reference.receiptNumber());
             payment.setPaymentDate(today);
-            payment.setAmountPaid(a.applied());
-            payment.setPenaltyAmount(a.newPenalty());
+            payment.setPremiumPaid(a.applied().subtract(a.newPenalty()));
+            payment.setPenaltyPaid(a.newPenalty());
             payment.setPaymentMethod(request.paymentMethod());
             payments.add(payment);
 
-            receipts.add(new Receipt(references.get(n), i.getInstallmentNo(), a.applied(), a.penalty(),
+            receipts.add(new Receipt(reference.transactionReference(), i.getInstallmentNo(), a.applied(), a.penalty(),
                     i.outstandingAmount(), i.getPaymentStatus()));
         }
         paymentRepository.saveAll(payments);
-
-        // 3. The policy is fully paid only when every installment is.
-        if (!installmentRepository.existsByPolicyPolicyIdAndPaymentStatusNot(policy.getPolicyId(), PaymentStatus.PAID)) {
-            policy.setStatus(PolicyStatus.FULLY_PAID);
-        }
 
         BigDecimal penaltyApplied = sum(plan.stream().map(Allocation::newPenalty).toList());
         BigDecimal policyOutstanding = sum(viewsOf(policy, today).stream().map(InstallmentView::outstanding).toList());
@@ -187,7 +196,7 @@ public class PremiumPaymentService {
                 amount, policyNumber, selected.size(), penaltyApplied);
 
         return new PaymentResultResponse(policyNumber, today, amount, request.paymentMethod(), penaltyApplied,
-                receipts, policyOutstanding, policy.getStatus(),
+                receipts, policyOutstanding, PolicyDisplayStatus.of(policy.getStatus(), policyOutstanding.signum() == 0),
                 "Payment of %s recorded for %d installment(s).".formatted(amount, selected.size()));
     }
 

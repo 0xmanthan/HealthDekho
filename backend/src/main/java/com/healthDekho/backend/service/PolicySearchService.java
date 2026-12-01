@@ -11,6 +11,7 @@ import com.healthDekho.backend.dto.search.SearchCriteria.ByPolicyNumber;
 import com.healthDekho.backend.dto.search.SearchCriteria.ByPolicyNumberAndDateOfBirth;
 import com.healthDekho.backend.entity.CustomerPolicy;
 import com.healthDekho.backend.entity.PremiumInstallment;
+import com.healthDekho.backend.entity.enums.PolicyDisplayStatus;
 import com.healthDekho.backend.repository.CustomerPolicyRepository;
 import com.healthDekho.backend.repository.PremiumInstallmentRepository;
 import lombok.RequiredArgsConstructor;
@@ -115,6 +116,6 @@ public class PolicySearchService {
                 p.getProduct().getPolicyName(), p.getProduct().getPolicyType(),
                 p.getStartDate(), p.getMaturityDate(),
                 p.getPremiumFrequency(), p.getPremiumAmount(), p.getSumInsured(), p.getTotalPremium(),
-                p.getStatus(), remainingPremium);
+                PolicyDisplayStatus.of(p.getStatus(), remainingPremium.signum() == 0), remainingPremium);
     }
 }

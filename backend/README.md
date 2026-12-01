@@ -10,11 +10,14 @@ Spring Boot 3.5.7 / Java 21 REST API for the HealthDekho insurance management sy
 
 ## One-time setup
 
-1. Create the database:
+1. Create the database, and a separate one for the integration tests:
 
    ```powershell
    & "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5434 -U postgres -c "CREATE DATABASE healthdekho;"
+   & "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -p 5434 -U postgres -c "CREATE DATABASE healthdekho_test;"
    ```
+
+   Tests run with the profiles `dev,test` and use `healthdekho_test` (override with `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`; the username and password fall back to `DB_USERNAME` / `DB_PASSWORD`). Every test rolls back.
 
 2. Copy `local.properties.example` to `local.properties` and fill in `DB_PASSWORD`. For AI recommendations, also set your AWS details (see below). `local.properties` is git-ignored. You can also set the same names as environment variables instead.
 
@@ -24,9 +27,9 @@ Spring Boot 3.5.7 / Java 21 REST API for the HealthDekho insurance management sy
 .\mvnw.cmd spring-boot:run
 ```
 
-On startup Flyway creates the schema (`db/migration`). In the default `dev` profile it also loads the spec's sample data (`db/seed`). The `prod` profile loads the schema only.
+The tables are the team's shared schema: `src/main/resources/schema.sql` and its sample data `data.sql` (same files as the shared RDS; they are the source of truth and the entities follow them). Both scripts are idempotent. The default `dev` profile runs them on every start (`spring.sql.init.mode=always`); the base config and the `prod` profile never do, because the production database is shared.
 
-Login: there are no per-user passwords. Every customer logs in with their email and one shared password, `APP_SHARED_PASSWORD` (dev default `Dekho@Dev2026`). Emails listed in `STAFF_EMAILS` (comma-separated; dev default `staff.desk@example.com`) log in as staff and can only use policy search. Sample customers (dev profile): `aarav.sharma@example.com`, `meera.iyer@example.com`, `rohan.verma@example.com`.
+Login: there are no per-user passwords. Every customer logs in with their email and one shared password, `APP_SHARED_PASSWORD` (dev default `Dekho@Dev2026`). Emails listed in `STAFF_EMAILS` (comma-separated; dev default `staff.desk@example.com`) log in as staff and can only use policy search. Sample customers (from `data.sql`): `rahul@gmail.com`, `priya@gmail.com`, `amit@gmail.com` (one policy each), `neha@gmail.com`, `vikas@gmail.com` (none).
 
 ## API
 
@@ -49,14 +52,15 @@ Authentication is a stateless JWT. Call `POST /api/auth/login`, then send `Autho
 | GET | `/api/policy-search?policyNumber=` / `?customerName=&page=&size=` / `?policyNumber=&dateOfBirth=` | FR-5 | Paged results `{content, page, size, totalElements, totalPages, message?}` with `remainingPremium` as of today. Any other combination of criteria returns 400 |
 
 | POST | `/api/recommendations` | FR-2 | Body: at least one of `{dateOfBirth, insuranceGoals, preferredTermMonths, preferredPolicyType}`. 201 with ranked items. Each `recommendationItemId` feeds `POST /api/policies`. 503 if the AI is unavailable |
-| GET | `/api/recommendations` | FR-2 | The customer's 10 most recent recommendation requests with their items |
+| GET | `/api/recommendations` | FR-2 | The customer's 10 most recent recommendation requests with their items. Rows saved with the same `created_at` form one request |
 
 FR-2 notes:
 - Before the AI is called, candidates are fixed by deterministic rules: active products the customer doesn't hold and whose entry age fits. Age is calculated from the date of birth given (or the profile's) with `java.time`.
 - The AI (Spring AI `ChatClient` with structured JSON output) only ranks the candidates, gives each a suitability, and writes a reason. It never sees the customer's name or email.
 - What the AI returns is validated. Unknown or ineligible product codes, duplicates and invalid suitabilities are dropped. The list is capped at `healthdekho.ai.max-recommendations` and re-ranked. Premiums and terms in the response come from the database.
 - If the AI fails, the response is 503 and nothing is saved. No database transaction is held open during the AI call.
-- Each request and its items are saved with the model name, `model-version` and `prompt-version`.
+- Each recommended product is one row in `policy_recommendations` (the shared table): customer, product, age, reason, suitability (`HIGH`/`MEDIUM`/`LOW` in `suitability_description`) and model name (`ai_model`). `customer_goal` holds the goals plus any preferred type and term. Rows of one request share `created_at`; their id order is the rank. A recommendation shows as selected once the customer holds that product. When no product fits, nothing is saved.
+- Rows written by other apps on the shared database may carry free text as suitability; they are shown without a suitability badge.
 - The model is **Claude on Amazon Bedrock**, called through Spring AI's Bedrock Converse integration. A live call needs AWS credentials with `bedrock:InvokeModel` permission and access to the model in the chosen region. The tests stub the model, so they need no AWS access.
 
 FR-5 notes:
@@ -67,9 +71,10 @@ FR-5 notes:
 FR-4 rules:
 - The payment date is always the server's date. The amount is applied oldest installment first, and the last one reached may be part-paid.
 - Paying after the grace end date adds a 10% penalty on the premium still unpaid. It's applied once per installment and recorded on the payment row.
-- A payment is refused (422) if it exceeds the outstanding amount of the selected installments, includes an installment that's already paid or selected twice, doesn't reach every selected installment, or is made on a policy that isn't active. Nothing is written when a payment is refused.
-- Status as of today: `PAID`, `PENDING`, `PARTIALLY_PAID`, or `OVERDUE` (unpaid after the grace period). The policy becomes `FULLY_PAID` only when every installment is paid.
-- The policy row is locked while a payment is recorded. Transaction references (`TXN-HD-000004…`) come from a serialized generator.
+- A payment is refused (422) if it exceeds the outstanding amount of the selected installments, includes an installment that's already paid or selected twice, doesn't reach every selected installment, gives an installment that is getting a late penalty no more than that penalty (the ledger needs a positive premium part), or is made on a policy that isn't active or is already fully paid. Nothing is written when a payment is refused.
+- Status as of today: `PAID`, `PENDING`, `PARTIALLY_PAID`, or `OVERDUE` (unpaid after the grace period).
+- Policy status: the shared schema stores only `ACTIVE`, `LAPSED` or `MATURED`. The API shows `FULLY_PAID` for an active policy whose every installment is paid; that is worked out from the installments, never stored.
+- Each payment row stores `premium_paid` and `penalty_paid` (the penalty applied with that payment). The policy row is locked while a payment is recorded. Transaction references (`TXN-HD-000004…`) and receipt numbers with the same serial (`REC-HD-000004…`) come from a serialized generator.
 
 FR-3 rules, all calculated on the server:
 - Start date defaults to today and can't be in the past. Maturity date = start + term − 1 day.
@@ -77,6 +82,7 @@ FR-3 rules, all calculated on the server:
 - Total premium = premium × (term ÷ months per installment), using `BigDecimal` rounded to 2 decimal places.
 - Installment *n* is due at start + (n−1) × period. Grace period ends 1 month after each due date (`healthdekho.payment.grace-period-months`).
 - Policy numbers are `HDP-<year>-<0001…>`. A Postgres advisory lock serializes registrations, so numbers and duplicate checks can't race.
+- Terms are stored in years (`policy_term_years`); the API and calculations use months (years × 12).
 
 The customer is always taken from the token, never from request parameters.
 
@@ -106,7 +112,8 @@ The customer is always taken from the token, never from request parameters.
 
 ## Schema notes
 
-- All business tables are created by Flyway. Hibernate runs with `ddl-auto=validate`, so entity/table mismatches fail fast at startup.
-- `UNIQUE (customer_id, product_id)` on `customer_policy` enforces the duplicate-registration rule.
-- `premium_payment` is append-only. A trigger rejects UPDATE and DELETE.
-- The spec's sample data lists only installments 1–3 of policy `HDP-2026-0001` (240 monthly). The seed generates installments 4–240 so the schedule matches its total premium.
+- The schema is the shared team schema (`schema.sql`). Hibernate runs with `ddl-auto=validate`, so entity/table mismatches fail fast at startup.
+- `UNIQUE (customer_id, product_id)` on `customer_policies` enforces the duplicate-registration rule.
+- `premium_payments` is append-only in the app (`@Immutable`); the shared schema has no trigger for it.
+- `insurance_claims` exists in the shared schema but is not used by this app.
+- `created_at` columns are `TIMESTAMP` without time zone, set from the connection's time zone, so Hibernate does not convert timestamps (no `hibernate.jdbc.time_zone`).

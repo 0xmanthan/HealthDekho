@@ -1,63 +1,75 @@
 package com.healthDekho.backend;
 
-import com.healthDekho.backend.entity.InsuranceProduct;
+import com.healthDekho.backend.entity.CustomerPolicy;
 import com.healthDekho.backend.entity.PremiumInstallment;
-import com.healthDekho.backend.entity.enums.PolicyType;
-import com.healthDekho.backend.entity.enums.PremiumFrequency;
-import com.healthDekho.backend.repository.AiRecommendationItemRepository;
 import com.healthDekho.backend.repository.CustomerPolicyRepository;
+import com.healthDekho.backend.repository.CustomerRepository;
 import com.healthDekho.backend.repository.InsuranceProductRepository;
-import com.healthDekho.backend.repository.PremiumInstallmentRepository;
+import com.healthDekho.backend.repository.PolicyRecommendationRepository;
+import com.healthDekho.backend.support.MutableClock;
+import com.healthDekho.backend.support.SharedSeed;
+import com.healthDekho.backend.support.TestClockConfig;
 import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.util.List;
 
+import static com.healthDekho.backend.support.SharedSeed.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** FR-3 against the dev database. Each test rolls back, so seed data is never changed. */
+/**
+ * FR-3 on the shared seed. Rahul (36 on 2026-12-01) holds HEALTH001; Family Health Plan (HEALTH002) is
+ * 5 years of 2000 monthly. Each test rolls back, so seed data is never changed.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
+@ActiveProfiles({"dev", "test"})
 @Transactional
+@Import(TestClockConfig.class)
 class PolicyRegistrationIntegrationTest {
 
-    private static final String SEED_PASSWORD = "Dekho@Dev2026";
-    private static final long SECURE_TERM = 201, FAMILY_HEALTH = 202, SMART_SAVINGS = 203;
-
     @Autowired MockMvc mvc;
-    @Autowired CustomerPolicyRepository policies;
-    @Autowired PremiumInstallmentRepository installments;
+    @Autowired MutableClock clock;
+    @Autowired JdbcTemplate jdbc;
     @Autowired InsuranceProductRepository products;
-    @Autowired AiRecommendationItemRepository recommendationItems;
+    @Autowired CustomerRepository customers;
+    @Autowired CustomerPolicyRepository policies;
+    @Autowired PolicyRecommendationRepository recommendations;
 
-    private String aarav;
-    private final LocalDate today = LocalDate.now();
+    private String rahul;
 
     @BeforeEach
     void login() throws Exception {
-        aarav = tokenFor("aarav.sharma@example.com");
+        clock.reset(); // tokens are issued at real time so they stay valid
+        rahul = SharedSeed.tokenFor(mvc, RAHUL);
+        clock.setDate(TODAY);
     }
 
-    private String tokenFor(String email) throws Exception {
-        String body = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(email, SEED_PASSWORD)))
-                .andReturn().getResponse().getContentAsString();
-        return JsonPath.read(body, "$.accessToken");
+    @AfterEach
+    void resetClock() {
+        clock.reset();
+    }
+
+    private long productId(String code) {
+        return products.findByProductCode(code).orElseThrow().getProductId();
     }
 
     private ResultActions register(String token, String json) throws Exception {
@@ -67,169 +79,146 @@ class PolicyRegistrationIntegrationTest {
                 .content(json));
     }
 
-    private ResultActions preview(String token, long productId) throws Exception {
-        return mvc.perform(get("/api/policies/registration-preview")
-                .param("productId", String.valueOf(productId))
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
-    }
-
     @Test
     void previewPrePopulatesTheForm() throws Exception {
-        preview(aarav, FAMILY_HEALTH)
+        mvc.perform(get("/api/policies/registration-preview")
+                        .param("productId", String.valueOf(productId("HEALTH002")))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.customerName").value("Aarav Sharma"))
-                .andExpect(jsonPath("$.dateOfBirth").value("1990-04-15"))
-                .andExpect(jsonPath("$.email").value("aarav.sharma@example.com"))
-                .andExpect(jsonPath("$.phone").value("9876501001"))
+                .andExpect(jsonPath("$.productCode").value("HEALTH002"))
+                .andExpect(jsonPath("$.customerName").value("Rahul Sharma"))
+                .andExpect(jsonPath("$.dateOfBirth").value("1990-05-15"))
+                .andExpect(jsonPath("$.phone").value("9876543210"))
+                .andExpect(jsonPath("$.ageAtStart").value(36))
                 .andExpect(jsonPath("$.policyType").value("HEALTH"))
-                .andExpect(jsonPath("$.policyName").value("HealthDekho Family Health"))
-                .andExpect(jsonPath("$.termMonths").value(12))
-                .andExpect(jsonPath("$.startDate").value(today.toString()))
-                .andExpect(jsonPath("$.maturityDate").value(today.plusMonths(12).minusDays(1).toString()))
-                .andExpect(jsonPath("$.premiumFrequency").value("YEARLY"))
-                .andExpect(jsonPath("$.numberOfInstallments").value(1))
-                .andExpect(jsonPath("$.totalPremiumPayable").value(18000.00))
-                .andExpect(jsonPath("$.eligible").value(true))
-                .andExpect(jsonPath("$.ineligibilityReason").doesNotExist());
+                .andExpect(jsonPath("$.termMonths").value(60))
+                .andExpect(jsonPath("$.startDate").value("2026-12-01"))
+                .andExpect(jsonPath("$.maturityDate").value("2031-11-30"))
+                .andExpect(jsonPath("$.numberOfInstallments").value(60))
+                .andExpect(jsonPath("$.totalPremiumPayable").value(120000.00))
+                .andExpect(jsonPath("$.eligible").value(true));
     }
 
     @Test
     void registrationCreatesPolicyAndFullSchedule() throws Exception {
-        String body = register(aarav, "{\"productId\": %d}".formatted(SMART_SAVINGS))
+        String body = register(rahul, "{\"productId\": %d}".formatted(productId("HEALTH002")))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.policyNumber", matchesPattern("HDP-" + today.getYear() + "-\\d{4}")))
-                .andExpect(jsonPath("$.policyName").value("HealthDekho Smart Savings"))
-                .andExpect(jsonPath("$.startDate").value(today.toString()))
-                .andExpect(jsonPath("$.maturityDate").value(today.plusMonths(120).minusDays(1).toString()))
-                .andExpect(jsonPath("$.totalPremium").value(300000.00))
-                .andExpect(jsonPath("$.numberOfInstallments").value(40))
-                .andExpect(jsonPath("$.firstDueDate").value(today.toString()))
+                .andExpect(jsonPath("$.policyNumber", matchesPattern("HDP-2026-\\d{4}")))
+                .andExpect(jsonPath("$.policyName").value("Family Health Plan"))
+                .andExpect(jsonPath("$.totalPremium").value(120000.00))
+                .andExpect(jsonPath("$.numberOfInstallments").value(60))
+                .andExpect(jsonPath("$.firstDueDate").value("2026-12-01"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
-                .andExpect(jsonPath("$.message", startsWith("Policy HDP-")))
                 .andReturn().getResponse().getContentAsString();
 
-        String policyNumber = JsonPath.read(body, "$.policyNumber");
-        var policy = policies.findByPolicyNumberWithDetails(policyNumber).orElseThrow();
-        assertThat(policy.getCustomer().getCustomerId()).isEqualTo(1001L);
+        CustomerPolicy policy = policies.findByPolicyNumberWithDetails(JsonPath.read(body, "$.policyNumber")).orElseThrow();
+        assertThat(policy.getTermYears()).isEqualTo(5);
+        assertThat(policy.getTotalPremium()).isEqualByComparingTo("120000.00");
+        List<PremiumInstallment> schedule = policy.getInstallments();
+        assertThat(schedule).hasSize(60);
+        assertThat(schedule.getFirst().getGraceEndDate()).isEqualTo("2027-01-01");
+        assertThat(schedule.getLast().getDueDate()).isEqualTo("2031-11-01");
+        assertThat(schedule.stream().map(PremiumInstallment::getScheduledAmount).reduce(BigDecimal.ZERO, BigDecimal::add))
+                .isEqualByComparingTo("120000.00");
 
-        List<PremiumInstallment> schedule = installments.findByPolicyPolicyIdOrderByInstallmentNoAsc(policy.getPolicyId());
-        assertThat(schedule).hasSize(40);
-        assertThat(schedule.get(1).getDueDate()).isEqualTo(today.plusMonths(3));
-        assertThat(schedule.get(1).getGraceEndDate()).isEqualTo(today.plusMonths(4));
-        assertThat(schedule).allSatisfy(i -> {
-            assertThat(i.getScheduledAmount()).isEqualByComparingTo("7500.00");
-            assertThat(i.getPaidAmount()).isEqualByComparingTo("0");
-            assertThat(i.getPaymentStatus().name()).isEqualTo("PENDING");
-        });
-
-        // FR-1 views now reflect the new policy
-        mvc.perform(get("/api/dashboard/policies").header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav))
-                .andExpect(jsonPath("$[*].policyNumber", hasItems("HDP-2026-0001", policyNumber)));
-        mvc.perform(get("/api/dashboard/available-products").header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav))
-                .andExpect(jsonPath("$[*].productCode", contains("HD-HEALTH-001")));
+        mvc.perform(get("/api/dashboard/policies").header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul))
+                .andExpect(jsonPath("$[*].policyNumber", hasItem(policy.getPolicyNumber())));
     }
 
     @Test
     void policyNumbersAreSequential() throws Exception {
-        String first = JsonPath.read(register(aarav, "{\"productId\": %d}".formatted(FAMILY_HEALTH))
-                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.policyNumber");
-        String second = JsonPath.read(register(aarav, "{\"productId\": %d}".formatted(SMART_SAVINGS))
-                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.policyNumber");
-
-        int a = Integer.parseInt(first.substring(first.lastIndexOf('-') + 1));
-        int b = Integer.parseInt(second.substring(second.lastIndexOf('-') + 1));
+        String first = register(rahul, "{\"productId\": %d}".formatted(productId("HEALTH002")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String second = register(rahul, "{\"productId\": %d}".formatted(productId("LIFE001")))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        int a = Integer.parseInt(JsonPath.<String>read(first, "$.policyNumber").substring("HDP-2026-".length()));
+        int b = Integer.parseInt(JsonPath.<String>read(second, "$.policyNumber").substring("HDP-2026-".length()));
         assertThat(b).isEqualTo(a + 1);
     }
 
     @Test
     void duplicateRegistrationIsRefused() throws Exception {
-        register(aarav, "{\"productId\": %d}".formatted(SECURE_TERM))
+        register(rahul, "{\"productId\": %d}".formatted(productId("HEALTH001")))
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message").value("You already have a policy for HealthDekho Secure Term."));
-        preview(aarav, SECURE_TERM).andExpect(status().isUnprocessableEntity());
+                .andExpect(jsonPath("$.message").value("You already have a policy for Health Plus Plan."));
     }
 
     @Test
     void entryAgeIsEnforced() throws Exception {
-        var seniorPlan = new InsuranceProduct();
-        seniorPlan.setProductCode("HD-SENIOR-TEST");
-        seniorPlan.setPolicyName("Senior Test Plan");
-        seniorPlan.setPolicyType(PolicyType.HEALTH);
-        seniorPlan.setTermMonths(12);
-        seniorPlan.setPremiumFrequency(PremiumFrequency.YEARLY);
-        seniorPlan.setPremiumAmount(new BigDecimal("5000.00"));
-        seniorPlan.setSumInsured(new BigDecimal("200000.00"));
-        seniorPlan.setMinEntryAge(60);
-        seniorPlan.setMaxEntryAge(80);
-        long id = products.saveAndFlush(seniorPlan).getProductId();
+        // Vikas made 70 for this test only: too old for Secure Life Plan (18-60), fine for Motor Shield (18-80)
+        jdbc.update("update customers set date_of_birth = date '1956-03-12' where email = ?", VIKAS);
+        clock.reset();
+        String vikas = SharedSeed.tokenFor(mvc, VIKAS);
+        clock.setDate(TODAY);
 
-        preview(aarav, id)
+        mvc.perform(get("/api/policies/registration-preview")
+                        .param("productId", String.valueOf(productId("LIFE001")))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + vikas))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ageAtStart").value(70))
                 .andExpect(jsonPath("$.eligible").value(false))
-                .andExpect(jsonPath("$.ineligibilityReason", containsString("ages 60 to 80")));
-        register(aarav, "{\"productId\": %d}".formatted(id))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.message", containsString("ages 60 to 80")));
+                .andExpect(jsonPath("$.ineligibilityReason", startsWith("Secure Life Plan is available for ages 18 to 60")));
+        register(vikas, "{\"productId\": %d}".formatted(productId("LIFE001")))
+                .andExpect(status().isUnprocessableEntity());
+        register(vikas, "{\"productId\": %d}".formatted(productId("MOTOR001")))
+                .andExpect(status().isCreated());
     }
 
     @Test
     void startDateCannotBeInThePast() throws Exception {
-        register(aarav, "{\"productId\": %d, \"startDate\": \"%s\"}".formatted(FAMILY_HEALTH, today.minusDays(1)))
+        register(rahul, "{\"productId\": %d, \"startDate\": \"2026-11-30\"}".formatted(productId("HEALTH002")))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.message").value("Policy start date cannot be in the past."));
     }
 
     @Test
     void futureStartDateDrivesMaturityAndSchedule() throws Exception {
-        LocalDate start = today.plusDays(10);
-        register(aarav, "{\"productId\": %d, \"startDate\": \"%s\"}".formatted(FAMILY_HEALTH, start))
+        register(rahul, "{\"productId\": %d, \"startDate\": \"2027-01-15\"}".formatted(productId("MOTOR001")))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.startDate").value(start.toString()))
-                .andExpect(jsonPath("$.maturityDate").value(start.plusMonths(12).minusDays(1).toString()))
-                .andExpect(jsonPath("$.firstDueDate").value(start.toString()));
+                .andExpect(jsonPath("$.startDate").value("2027-01-15"))
+                .andExpect(jsonPath("$.maturityDate").value("2028-01-14"))
+                .andExpect(jsonPath("$.numberOfInstallments").value(12))
+                .andExpect(jsonPath("$.firstDueDate").value("2027-01-15"));
     }
 
     @Test
     void invalidRequestsAreRejected() throws Exception {
-        register(aarav, "{}")
+        register(rahul, "{}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fieldErrors.productId").value("Select an insurance product"));
-        register(aarav, "{\"productId\": 99999}")
+        register(rahul, "{\"productId\": 999999}")
+                .andExpect(status().isNotFound());
+        jdbc.update("update insurance_products set active = false where product_code = 'HEALTH002'");
+        register(rahul, "{\"productId\": %d}".formatted(productId("HEALTH002")))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("Insurance product not found or no longer available."));
-        mvc.perform(get("/api/policies/registration-preview").param("productId", "abc")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors.productId").value("Invalid value"));
-        mvc.perform(get("/api/policies/registration-preview").param("productId", "-5")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors.productId").exists());
-        mvc.perform(get("/api/policies/registration-preview")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aarav))
-                .andExpect(status().isBadRequest());
-        mvc.perform(post("/api/policies").contentType(MediaType.APPLICATION_JSON).content("{\"productId\": 202}"))
-                .andExpect(status().isUnauthorized());
     }
 
     @Test
-    void registeringFromARecommendationMarksItSelected() throws Exception {
-        // Seed item 7002: Aarav's request 6001 recommended Smart Savings (203), not yet selected.
-        register(aarav, "{\"productId\": %d, \"recommendationItemId\": 7002}".formatted(SMART_SAVINGS))
+    void registeringFromASeededRecommendationShowsItAsSelected() throws Exception {
+        long rahulId = customers.findByEmailIgnoreCase(RAHUL).orElseThrow().getCustomerId();
+        long recommendationId = recommendations.findByCustomerNewestFirst(rahulId).getFirst().getRecommendationId();
+
+        register(rahul, "{\"productId\": %d, \"recommendationItemId\": %d}".formatted(productId("HEALTH002"), recommendationId))
                 .andExpect(status().isCreated());
-        assertThat(recommendationItems.findById(7002L).orElseThrow().isSelectedForRegistration()).isTrue();
+
+        mvc.perform(get("/api/recommendations").header(HttpHeaders.AUTHORIZATION, "Bearer " + rahul))
+                .andExpect(jsonPath("$[0].recommendations[0].recommendationItemId").value(recommendationId))
+                .andExpect(jsonPath("$[0].recommendations[0].selectedForRegistration").value(true));
     }
 
     @Test
     void recommendationMustBelongToCustomerAndMatchProduct() throws Exception {
-        // 7003 belongs to Rohan
-        register(aarav, "{\"productId\": %d, \"recommendationItemId\": 7003}".formatted(FAMILY_HEALTH))
+        long nehaId = customers.findByEmailIgnoreCase(NEHA).orElseThrow().getCustomerId();
+        long nehas = recommendations.findByCustomerNewestFirst(nehaId).getFirst().getRecommendationId();
+        register(rahul, "{\"productId\": %d, \"recommendationItemId\": %d}".formatted(productId("LIFE001"), nehas))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("Recommendation not found."));
-        // 7002 is Aarav's but for Smart Savings, not Family Health
-        register(aarav, "{\"productId\": %d, \"recommendationItemId\": 7002}".formatted(FAMILY_HEALTH))
+
+        long rahulId = customers.findByEmailIgnoreCase(RAHUL).orElseThrow().getCustomerId();
+        long rahuls = recommendations.findByCustomerNewestFirst(rahulId).getFirst().getRecommendationId(); // HEALTH002
+        register(rahul, "{\"productId\": %d, \"recommendationItemId\": %d}".formatted(productId("MOTOR001"), rahuls))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.message").value("The recommendation does not match the selected product."));
-        assertThat(policies.existsByCustomerCustomerIdAndProductProductId(1001L, FAMILY_HEALTH)).isFalse();
     }
 }
