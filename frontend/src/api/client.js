@@ -1,6 +1,15 @@
 import { currentToken } from '../auth/session.js';
 
-const BASE_URL = import.meta.env?.VITE_API_BASE_URL ?? '';
+/**
+ * Where API calls go: VITE_API_BASE_URL when the API is on another host, otherwise the path the app
+ * itself is served under (e.g. /c4 behind CloudFront, empty at the root), so /api stays same-origin.
+ */
+export function apiBaseUrl(env = {}) {
+  if (env.VITE_API_BASE_URL) return env.VITE_API_BASE_URL;
+  return (env.BASE_URL ?? '/').replace(/\/$/, '');
+}
+
+const BASE_URL = apiBaseUrl(import.meta.env);
 
 /** Fired on any 401 from an authenticated call, so the app can end the session and show the login page. */
 export const UNAUTHORIZED_EVENT = 'healthdekho:unauthorized';

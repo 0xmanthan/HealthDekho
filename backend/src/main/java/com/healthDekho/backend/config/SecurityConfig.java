@@ -35,7 +35,9 @@ public class SecurityConfig {
                         .requestMatchers("/error").permitAll()
                         // Staff (STAFF_EMAILS) may only search policies; everything else is the customer's own data.
                         .requestMatchers("/api/auth/me", "/api/policy-search").authenticated()
-                        .anyRequest().hasAuthority("SCOPE_CUSTOMER"))
+                        .requestMatchers("/api/**").hasAuthority("SCOPE_CUSTOMER")
+                        // The bundled React app (index.html, assets) is public; its data comes from /api.
+                        .anyRequest().permitAll())
                 .oauth2ResourceServer(rs -> rs
                         .jwt(Customizer.withDefaults())
                         .authenticationEntryPoint(entryPoint))

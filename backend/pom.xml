@@ -158,4 +158,23 @@
 		</plugins>
 	</build>
 
+	<profiles>
+		<!-- mvnw -Pbundle-frontend package: packs ../frontend/dist (run npm run build first) into the jar's
+		     static/ folder, so one process serves the web app and the API. Used by deploy/build-beanstalk.ps1. -->
+		<profile>
+			<id>bundle-frontend</id>
+			<build>
+				<resources>
+					<resource>
+						<directory>src/main/resources</directory>
+					</resource>
+					<resource>
+						<directory>${project.basedir}/../frontend/dist</directory>
+						<targetPath>static</targetPath>
+					</resource>
+				</resources>
+			</build>
+		</profile>
+	</profiles>
+
 </project>

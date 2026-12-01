@@ -31,6 +31,10 @@ The tables are the team's shared schema: `src/main/resources/schema.sql` and its
 
 Login: there are no per-user passwords. Every customer logs in with their email and one shared password, `APP_SHARED_PASSWORD` (dev default `Dekho@Dev2026`). Emails listed in `STAFF_EMAILS` (comma-separated; dev default `staff.desk@example.com`) log in as staff and can only use policy search. Sample customers (from `data.sql`): `rahul@gmail.com`, `priya@gmail.com`, `amit@gmail.com` (one policy each), `neha@gmail.com`, `vikas@gmail.com` (none).
 
+## Serving the web app from the jar
+
+`mvnw -Pbundle-frontend package` packs `../frontend/dist` into the jar (run `npm run build` in `frontend/` first, with `VITE_BASE_PATH` set to the same sub-path as `APP_BASE_PATH`). The jar then serves the React app and the API from one origin. Page paths that are not files (`/dashboard`, `/payments`, ...) get `index.html` so React Router can handle them; `/api/...` and missing files stay 404. Pages need no token; every `/api` endpoint except login still does. `deploy/build-beanstalk.ps1` does all of this.
+
 ## API
 
 Authentication is a stateless JWT. Call `POST /api/auth/login`, then send `Authorization: Bearer <accessToken>` on every other request. Tokens last 60 minutes. Errors always come back as `{status, error, message, path, fieldErrors?}`.
@@ -106,6 +110,7 @@ The customer is always taken from the token, never from request parameters.
 | `JWT_SECRET` | dev profile has a dev-only key | **Required in prod**, at least 32 characters. Startup fails without it |
 | `APP_SHARED_PASSWORD` | dev profile: `Dekho@Dev2026` | **Required in prod**. The one login password for every user. Startup fails without it |
 | `STAFF_EMAILS` | dev profile: `staff.desk@example.com` | Comma-separated staff logins (policy search only) |
+| `APP_BASE_PATH` | empty (root) | Sub-path for the whole app, e.g. `/c4` behind the shared CloudFront. Must match the frontend build's `VITE_BASE_PATH` (`/c4/`) |
 | `SECRET_NAME` | none | prod only: AWS Secrets Manager secret with the database credentials, read with the instance role. Keys `SPRING_DATASOURCE_URL`/`_USERNAME`/`_PASSWORD`, or the standard RDS format (`host`, `port`, `dbname`, `username`, `password`) |
 | `AWS_REGION` | `us-east-1` | Bedrock region where the model is enabled |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`) | empty | Leave empty to use the AWS default credential chain (`aws configure` / `aws sso login` profile, or an IAM role). Until credentials work, AI calls return 503 and the rest of the app still works |

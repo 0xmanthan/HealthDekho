@@ -10,13 +10,26 @@ globalThis.sessionStorage = {
 const events = [];
 globalThis.window = { dispatchEvent: (e) => events.push(e.type) };
 
-const { request, toQuery, ApiError, UNAUTHORIZED_EVENT } = await import('./client.js');
+const { request, toQuery, ApiError, UNAUTHORIZED_EVENT, apiBaseUrl } = await import('./client.js');
 const { saveSession } = await import('../auth/session.js');
 
 const jsonResponse = (status, body) => ({
   ok: status >= 200 && status < 300,
   status,
   text: async () => (body === undefined ? '' : JSON.stringify(body)),
+});
+
+describe('apiBaseUrl', () => {
+  it('uses the path the app is served under, without the trailing slash', () => {
+    expect(apiBaseUrl({ BASE_URL: '/' })).toBe('');
+    expect(apiBaseUrl({ BASE_URL: '/c4/' })).toBe('/c4');
+    expect(apiBaseUrl({})).toBe('');
+  });
+
+  it('prefers an explicit API host', () => {
+    expect(apiBaseUrl({ BASE_URL: '/c4/', VITE_API_BASE_URL: 'https://api.example.com' })).toBe('https://api.example.com');
+    expect(apiBaseUrl({ BASE_URL: '/c4/', VITE_API_BASE_URL: '' })).toBe('/c4');
+  });
 });
 
 describe('api client', () => {
